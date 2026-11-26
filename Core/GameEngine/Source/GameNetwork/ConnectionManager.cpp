@@ -2503,22 +2503,34 @@ PlayerLeaveCode ConnectionManager::disconnectPlayer(int64_t userID)
 #endif
 
 void ConnectionManager::quitGame() {
-	// Need to do the NetDisconnectPlayerCommandMsg creation and sending here.
-	NetDisconnectPlayerCommandMsg *disconnectMsg = newInstance(NetDisconnectPlayerCommandMsg);
-	disconnectMsg->setDisconnectSlot(m_localSlot);
-	disconnectMsg->setDisconnectFrame(TheGameLogic->getFrame());
-	disconnectMsg->setPlayerID(m_localSlot);
-	if (DoesCommandRequireACommandID(disconnectMsg->getNetCommandType())) {
-		disconnectMsg->setID(GenerateNextCommandID());
+#if defined(GENERALS_ONLINE)
+	// Online, quitting from the disconnect screen keeps the seat: the others are told nothing, so they see a lost
+	// connection, stay held on this player, and can take them back through a rejoin until their timer or vote drops them.
+	const Bool bKeepSeat = TheNGMPGame != nullptr;
+	if (bKeepSeat) {
+		ReleaseLog("DISCONNECT quit from the disconnect screen at frame=%u: seat kept for a rejoin, no disconnect sent", TheGameLogic->getFrame());
 	}
-	//DEBUG_LOG(("ConnectionManager::disconnectLocalPlayer - about to send disconnect command"));
-	sendLocalCommandDirect(disconnectMsg, 0xff ^ (1 << m_localSlot));
+#else
+	const Bool bKeepSeat = FALSE;
+#endif
+	if (!bKeepSeat) {
+		// Need to do the NetDisconnectPlayerCommandMsg creation and sending here.
+		NetDisconnectPlayerCommandMsg *disconnectMsg = newInstance(NetDisconnectPlayerCommandMsg);
+		disconnectMsg->setDisconnectSlot(m_localSlot);
+		disconnectMsg->setDisconnectFrame(TheGameLogic->getFrame());
+		disconnectMsg->setPlayerID(m_localSlot);
+		if (DoesCommandRequireACommandID(disconnectMsg->getNetCommandType())) {
+			disconnectMsg->setID(GenerateNextCommandID());
+		}
+		//DEBUG_LOG(("ConnectionManager::disconnectLocalPlayer - about to send disconnect command"));
+		sendLocalCommandDirect(disconnectMsg, 0xff ^ (1 << m_localSlot));
 
-	//DEBUG_LOG(("ConnectionManager::disconnectLocalPlayer - about to flush connections"));
-	flushConnections(); // need to do this so our packet actually gets sent before the connections are deleted.
-	//DEBUG_LOG(("ConnectionManager::disconnectLocalPlayer - done flushing connections"));
+		//DEBUG_LOG(("ConnectionManager::disconnectLocalPlayer - about to flush connections"));
+		flushConnections(); // need to do this so our packet actually gets sent before the connections are deleted.
+		//DEBUG_LOG(("ConnectionManager::disconnectLocalPlayer - done flushing connections"));
 
-	disconnectMsg->detach();
+		disconnectMsg->detach();
+	}
 
 #if RTS_GENERALS
 	// if we get here, we hit Quit on the disconnect screen.  Mark everyone as having disconnected from us
