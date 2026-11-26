@@ -170,6 +170,30 @@ Bool OptionPreferences::getObserverNotificationMilestone(void)
 	return FALSE;
 }
 
+Bool OptionPreferences::getObserverNotificationBuildingLost(void)
+{
+	OptionPreferences::const_iterator it = find("ObserverNotificationBuildingLost");
+	if (it == end())
+		return TheGlobalData->m_observerNotificationBuildingLost;
+	if (stricmp(it->second.str(), "yes") == 0)
+	{
+		return TRUE;
+	}
+	return FALSE;
+}
+
+Bool OptionPreferences::getObserverNotificationUpgradeStarted(void)
+{
+	OptionPreferences::const_iterator it = find("ObserverNotificationUpgradeStarted");
+	if (it == end())
+		return TheGlobalData->m_observerNotificationUpgradeStarted;
+	if (stricmp(it->second.str(), "yes") == 0)
+	{
+		return TRUE;
+	}
+	return FALSE;
+}
+
 Int OptionPreferences::getObserverStatsFontSize(void)
 {
     OptionPreferences::const_iterator it = find("ObserverStatsFontSize");

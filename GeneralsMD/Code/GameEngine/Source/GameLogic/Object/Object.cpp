@@ -4711,6 +4711,10 @@ void Object::onDie( DamageInfo *damageInfo )
 			die->onDie(damageInfo);
 	}
 
+	// Observer toast only; reads state, never writes it
+	if (TheInGameUI)
+		TheInGameUI->notifyKeyBuildingDestroyed(this);
+
 	// When objects die we remove from the radar as they're really not interesting anymore
 	if( m_radarData )
 		TheRadar->removeObject( this );

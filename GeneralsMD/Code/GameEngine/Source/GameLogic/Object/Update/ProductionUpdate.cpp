@@ -711,6 +711,10 @@ UpdateSleepTime ProductionUpdate::update()
 	else
 		totalProductionFrames = production->m_upgradeToResearch->calcTimeToBuild( player );
 
+	// Observer toast only; the upgrade really starts researching on its first frame at the head of the queue
+	if( production->m_type == PRODUCTION_UPGRADE && production->m_framesUnderConstruction == 1 && TheInGameUI )
+		TheInGameUI->notifyUpgradeStarted( player, production->m_upgradeToResearch, totalProductionFrames );
+
 	// figure out our percent complete
 	production->m_percentComplete = INT_TO_REAL( production->m_framesUnderConstruction ) /
 																	INT_TO_REAL( totalProductionFrames ) *

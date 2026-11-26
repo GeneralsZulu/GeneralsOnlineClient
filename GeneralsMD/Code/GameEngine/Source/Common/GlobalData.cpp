@@ -1034,6 +1034,8 @@ GlobalData::GlobalData()
 	m_observerNotificationSpecialPowerUsage = TRUE;
 	m_observerNotificationSpecialPowerPurchase = TRUE;
 	m_observerNotificationMilestone = TRUE;
+	m_observerNotificationBuildingLost = TRUE;
+	m_observerNotificationUpgradeStarted = TRUE;
 
 	m_showMoneyPerMinute = FALSE;
 	m_allowMoneyPerMinuteForPlayer = FALSE;
@@ -1355,6 +1357,8 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_observerNotificationSpecialPowerUsage = optionPref.getObserverNotificationSpecialPowerUsage();
 	TheWritableGlobalData->m_observerNotificationSpecialPowerPurchase = optionPref.getObserverNotificationSpecialPowerPurchase();
 	TheWritableGlobalData->m_observerNotificationMilestone = optionPref.getObserverNotificationMilestone();
+	TheWritableGlobalData->m_observerNotificationBuildingLost = optionPref.getObserverNotificationBuildingLost();
+	TheWritableGlobalData->m_observerNotificationUpgradeStarted = optionPref.getObserverNotificationUpgradeStarted();
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 
 #if !defined(GENERALS_ONLINE_DISABLE_TEXTURE_FILTERING_AND_AA)

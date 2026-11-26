@@ -54,6 +54,7 @@ class VideoBuffer;
 class VideoStreamInterface;
 class CommandButton;
 class SpecialPowerTemplate;
+class UpgradeTemplate;
 class WindowLayout;
 class Anim2DTemplate;
 class Anim2D;
@@ -638,6 +639,8 @@ public:
   void addObserverNotificationRaw(const UnicodeString& message, Color color);
   void notifyGeneralPromotion(Player* player, ScienceType science);
   void notifySpecialPowerUsed(Player* player, const SpecialPowerTemplate* powerTemplate);
+  void notifyKeyBuildingDestroyed(const Object* building);
+  void notifyUpgradeStarted(Player* player, const UpgradeTemplate* upgrade, Int framesToBuild);
   void refreshObserverNotificationResources(void);
   Bool m_observerNotificationsHidden;   // hide/show observer notifications
 
@@ -697,6 +700,9 @@ protected:
 		Bool reached10kCPM;
 		Bool stolenPower;
 		Bool gotHunted;
+		Bool reachedArmy25k;
+		Bool reachedArmy50k;
+		Bool reachedArmy100k;
 	};
 
 	struct PlayerData {

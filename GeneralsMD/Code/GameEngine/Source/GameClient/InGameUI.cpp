@@ -6425,6 +6425,27 @@ void InGameUI::drawObserverNotifications(Int& x, Int& y)
 	}
 }
 
+struct ObsUnitValueAcc
+{
+	const Player* player;
+	UnsignedInt total;
+};
+
+static void obsAddUnitValue(Object* obj, void* userData)
+{
+	ObsUnitValueAcc* acc = (ObsUnitValueAcc*)userData;
+	if (!obj || obj->isEffectivelyDead())
+		return;
+	const ThingTemplate* tmpl = obj->getTemplate();
+	if (!tmpl || tmpl->isKindOf(KINDOF_STRUCTURE))
+		return;
+	if (!(tmpl->isKindOf(KINDOF_INFANTRY) || tmpl->isKindOf(KINDOF_VEHICLE) || tmpl->isKindOf(KINDOF_AIRCRAFT)))
+		return;
+	Int cost = tmpl->calcCostToBuild(acc->player);
+	if (cost > 0)
+		acc->total += (UnsignedInt)cost;
+}
+
 void InGameUI::checkObserverMilestones(UnsignedInt currentFrame)
 {
 	if (!TheGlobalData->m_observerNotificationMilestone)
@@ -6466,6 +6487,23 @@ void InGameUI::checkObserverMilestones(UnsignedInt currentFrame)
 		if (rank >= 5 && !milestone.reachedLevel5) {
 			milestone.reachedLevel5 = true;
 			if (!earlyGame) addObserverNotification(name, L" reached Rank 5", playerColor);
+		}
+
+		ObsUnitValueAcc armyAcc;
+		armyAcc.player = p;
+		armyAcc.total = 0;
+		p->iterateObjects(obsAddUnitValue, &armyAcc);
+		if (armyAcc.total >= 25000 && !milestone.reachedArmy25k) {
+			milestone.reachedArmy25k = true;
+			if (!earlyGame) addObserverNotification(name, L" reached 25k army value", playerColor);
+		}
+		if (armyAcc.total >= 50000 && !milestone.reachedArmy50k) {
+			milestone.reachedArmy50k = true;
+			if (!earlyGame) addObserverNotification(name, L" reached 50k army value", playerColor);
+		}
+		if (armyAcc.total >= 100000 && !milestone.reachedArmy100k) {
+			milestone.reachedArmy100k = true;
+			if (!earlyGame) addObserverNotification(name, L" reached 100k army value", playerColor);
 		}
 
 		Money* money = p->getMoney();
@@ -6543,6 +6581,81 @@ void InGameUI::notifyGeneralPromotion(Player* player, ScienceType science)
 
 	UnicodeString msg;
 	msg.format(L"%ls purchased %ls", player->getPlayerDisplayName().str(), scienceName.str());
+	addObserverNotificationRaw(msg, player->getPlayerColor());
+}
+
+static Bool obsIsLocalObserver()
+{
+	if (!ThePlayerList)
+		return FALSE;
+	Player* local = ThePlayerList->getLocalPlayer();
+	return local && local->isPlayerObserver();
+}
+
+void InGameUI::notifyKeyBuildingDestroyed(const Object* building)
+{
+	if (!building || !TheGlobalData || !TheGlobalData->m_observerNotificationBuildingLost)
+		return;
+	if (!obsIsLocalObserver())
+		return;
+	if (!building->isKindOf(KINDOF_STRUCTURE))
+		return;
+	if (!(building->isKindOf(KINDOF_COMMANDCENTER) || building->isKindOf(KINDOF_FS_WARFACTORY)
+		|| building->isKindOf(KINDOF_FS_AIRFIELD) || building->isKindOf(KINDOF_FS_SUPERWEAPON)))
+		return;
+	if (building->isKindOf(KINDOF_FS_FAKE))
+		return;
+	if (building->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION))
+		return;
+	Player* owner = building->getControllingPlayer();
+	if (!owner || !owner->isPlayableSide() || owner->isPlayerObserver())
+		return;
+	UnicodeString buildingName = building->getTemplate()->getDisplayName();
+	if (buildingName.isEmpty())
+		return;
+
+	UnicodeString msg;
+	msg.format(L"%ls's %ls was destroyed", owner->getPlayerDisplayName().str(), buildingName.str());
+	addObserverNotificationRaw(msg, owner->getPlayerColor());
+}
+
+void InGameUI::notifyUpgradeStarted(Player* player, const UpgradeTemplate* upgrade, Int framesToBuild)
+{
+	if (!player || !upgrade || !TheGlobalData || !TheGlobalData->m_observerNotificationUpgradeStarted)
+		return;
+	if (!obsIsLocalObserver())
+		return;
+	if (!player->isPlayerActive() || player->isPlayerObserver())
+		return;
+
+	struct Entry {
+		const char* key;
+		const wchar_t* label;
+	};
+	static const Entry table[] = {
+		{"Upgrade_ChinaTacticalNukeMig",			L"Nuke MiGs"},
+		{"Upgrade_ChinaNuclearTanks",				L"Nuclear Tanks"},
+		{"Upgrade_AmericaRangerFlashBangGrenade",	L"Flash Bangs"},
+		{"Upgrade_ChinaNeutronShells",				L"Neutron Shells"},
+		{"Upgrade_GLAAnthraxBeta",					L"Anthrax Beta"},
+		{"Chem_Upgrade_GLAAnthraxGamma",			L"Anthrax Gamma"},
+	};
+
+	const wchar_t* label = nullptr;
+	for (const Entry& e : table)
+		if (upgrade->getUpgradeName() == e.key) {
+			label = e.label;
+			break;
+		}
+	if (!label)
+		return;
+
+	Int secs = (framesToBuild - 1 + LOGICFRAMES_PER_SECOND - 1) / LOGICFRAMES_PER_SECOND;
+	if (secs < 0)
+		secs = 0;
+
+	UnicodeString msg;
+	msg.format(L"%ls started %ls, ready in %d:%02d", player->getPlayerDisplayName().str(), label, secs / 60, secs % 60);
 	addObserverNotificationRaw(msg, player->getPlayerColor());
 }
 
@@ -6657,27 +6770,6 @@ UnicodeString InGameUI::formatHuntedSuffix(Int playerIndex) const
 	const UnsignedInt heldFrames = TheGameLogic->getFrame() - m_playerHuntedSinceFrame[playerIndex];
 	suffix = formatHuntedSuffixForSeconds((Int)(heldFrames / LOGICFRAMES_PER_SECOND));
 	return suffix;
-}
-
-struct ObsUnitValueAcc
-{
-	const Player* player;
-	UnsignedInt total;
-};
-
-static void obsAddUnitValue(Object* obj, void* userData)
-{
-	ObsUnitValueAcc* acc = (ObsUnitValueAcc*)userData;
-	if (!obj || obj->isEffectivelyDead())
-		return;
-	const ThingTemplate* tmpl = obj->getTemplate();
-	if (!tmpl || tmpl->isKindOf(KINDOF_STRUCTURE))
-		return;
-	if (!(tmpl->isKindOf(KINDOF_INFANTRY) || tmpl->isKindOf(KINDOF_VEHICLE) || tmpl->isKindOf(KINDOF_AIRCRAFT)))
-		return;
-	Int cost = tmpl->calcCostToBuild(acc->player);
-	if (cost > 0)
-		acc->total += (UnsignedInt)cost;
 }
 
 void InGameUI::drawObserverStats(Int & x, Int & y)
