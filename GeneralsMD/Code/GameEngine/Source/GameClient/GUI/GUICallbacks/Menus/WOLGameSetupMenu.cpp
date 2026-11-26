@@ -2365,6 +2365,10 @@ static void wolUpdateResumeButton()
 static uint32_t s_wolRejoinGenerationAnnounced = 0;
 static uint32_t s_wolRejoinGenerationStarted = 0;
 static Bool s_wolRejoinDownloadInProgress = FALSE;
+// A rejoin with no replay in this long is a match that is over: the lobby update leaves for the player.
+static const UnsignedInt WOL_REJOIN_WAIT_MS = 30000;
+static UnsignedInt s_wolRejoinWaitStartMs = 0;			///< 0 when not waiting for a rejoin replay
+static const wchar_t *s_wolRejoinLeaveText = NULL;	///< set when the lobby update should leave and say why
 
 static Bool wolCheckRejoin(NGMP_OnlineServices_LobbyInterface *pLobbyInterface, NGMPGame *game)
 {
@@ -2376,6 +2380,7 @@ static Bool wolCheckRejoin(NGMP_OnlineServices_LobbyInterface *pLobbyInterface, 
 	if (s_wolRejoinGenerationAnnounced != lobby.rejoin_generation)
 	{
 		s_wolRejoinGenerationAnnounced = lobby.rejoin_generation;
+		s_wolRejoinWaitStartMs = timeGetTime();
 		wolLocalSystemChat(UnicodeString(L"Rejoining the match in progress: waiting for a player in it to send the replay..."));
 	}
 	if (lobby.rejoin_refused_generation == lobby.rejoin_generation)
@@ -2383,7 +2388,8 @@ static Bool wolCheckRejoin(NGMP_OnlineServices_LobbyInterface *pLobbyInterface, 
 		if (s_wolRejoinGenerationStarted != lobby.rejoin_generation)
 		{
 			s_wolRejoinGenerationStarted = lobby.rejoin_generation;
-			wolLocalSystemChat(UnicodeString(L"Rejoin refused: the other players had already dropped you from that match. Leave this lobby."));
+			s_wolRejoinWaitStartMs = 0;
+			s_wolRejoinLeaveText = L"The other players had already dropped you from that match, so it can't be rejoined.";
 		}
 		return TRUE;
 	}
@@ -2391,6 +2397,7 @@ static Bool wolCheckRejoin(NGMP_OnlineServices_LobbyInterface *pLobbyInterface, 
 		return TRUE;
 	s_wolRejoinGenerationStarted = lobby.rejoin_generation;
 	s_wolRejoinDownloadInProgress = TRUE;
+	s_wolRejoinWaitStartMs = 0;
 
 	const UnsignedInt liveFrame = lobby.rejoin_frame;
 	const int64_t routerUserID = lobby.rejoin_router_user;
@@ -2480,6 +2487,8 @@ void InitWOLGameGadgets()
 	s_wolRejoinGenerationAnnounced = 0;
 	s_wolRejoinGenerationStarted = 0;
 	s_wolRejoinDownloadInProgress = FALSE;
+	s_wolRejoinWaitStartMs = 0;
+	s_wolRejoinLeaveText = NULL;
 
 	NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
 	NGMPGame* theGameInfo = pLobbyInterface == nullptr ? nullptr : pLobbyInterface->GetCurrentGame();
@@ -3452,6 +3461,22 @@ void WOLGameSetupMenuUpdate( WindowLayout * layout, void *userData)
         GSMessageBoxOk(TheGameText->fetchOrSubstitute("GUI:ACErrorHeader", L"AntiCheat Error"), TheGameText->fetchOrSubstitute("GUI:ACLobbyIntegrityError", L"Lobby integrity could not be validated. Leaving Lobby."));
 
         PopBackToLobby();
+	}
+
+	if (s_wolRejoinWaitStartMs != 0 && timeGetTime() - s_wolRejoinWaitStartMs > WOL_REJOIN_WAIT_MS)
+	{
+		s_wolRejoinWaitStartMs = 0;
+		s_wolRejoinLeaveText = L"Nobody in that match sent the replay, so the match is probably over. Make or join a new lobby.";
+	}
+	if (s_wolRejoinLeaveText != NULL && !buttonPushed)
+	{
+		const UnicodeString body(s_wolRejoinLeaveText);
+		s_wolRejoinLeaveText = NULL;
+		ReleaseLog("REJOIN leaving the lobby: %ls", body.str());
+		buttonPushed = true;
+		GSMessageBoxOk(TheGameText->fetch("GUI:Error"), body);
+		PopBackToLobby();
+		return;
 	}
 
 	if (NGMP_OnlineServicesManager::GetInstance() != nullptr)
