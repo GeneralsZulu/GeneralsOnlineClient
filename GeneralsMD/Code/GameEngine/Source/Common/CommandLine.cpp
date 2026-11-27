@@ -31,6 +31,7 @@
 #include "Common/LocalFileSystem.h"
 #include "Common/Recorder.h"
 #include "Common/ReplaySimulation.h"
+#include "GameNetwork/PerfReplay.h"
 #include "Common/StatsUploader.h"
 #include "Common/version.h"
 #include "GameClient/ClientInstance.h"
@@ -746,6 +747,62 @@ Int parseWatchReplay(char *args[], int num)
 		// still steps up automatically if a game is already running.
 		rts::ClientInstance::setMultiInstance(TRUE);
 
+		return 2;
+	}
+	return 1;
+}
+
+// TheSuperHackers @feature Perf replay: recreate a recorded match as a live LAN match, one client per
+// human slot. See PerfReplay and docs/perf-replay.md. The path is relative to the user's Replays folder.
+Int parsePerfReplay(char *args[], int num)
+{
+	if (num > 1)
+	{
+		AsciiString filename = args[1];
+		if (!filename.endsWithNoCase(RecorderClass::getReplayExtention()))
+		{
+			printf("Invalid replay name \"%s\"\n", filename.str());
+			exit(1);
+		}
+		PerfReplay::setReplayFile(filename);
+
+		// Straight into the match: no intro, no sizzle, no shell map behind it.
+		TheWritableGlobalData->m_playIntro = FALSE;
+		TheWritableGlobalData->m_playSizzle = FALSE;
+		TheWritableGlobalData->m_shellMapOn = FALSE;
+
+		// Several clients run on one machine.
+		rts::ClientInstance::setMultiInstance(TRUE);
+		return 2;
+	}
+	return 1;
+}
+
+Int parsePerfSlot(char *args[], int num)
+{
+	if (num > 1)
+	{
+		PerfReplay::setSlotArg(AsciiString(args[1]));
+		return 2;
+	}
+	return 1;
+}
+
+Int parsePerfPeers(char *args[], int num)
+{
+	if (num > 1)
+	{
+		PerfReplay::setPeersArg(AsciiString(args[1]));
+		return 2;
+	}
+	return 1;
+}
+
+Int parsePerfResult(char *args[], int num)
+{
+	if (num > 1)
+	{
+		PerfReplay::setResultPath(AsciiString(args[1]));
 		return 2;
 	}
 	return 1;
@@ -1467,6 +1524,10 @@ static CommandLineParam paramsForStartup[] =
 	// Watch a single replay in the normal game window and quit when it ends.
 	// Paired with -replaytheater and a -mod by ZuluLauncher's Replay Theater.
 	{ "-watchReplay", parseWatchReplay },
+	{ "-perfReplay", parsePerfReplay },
+	{ "-perfSlot", parsePerfSlot },
+	{ "-perfPeers", parsePerfPeers },
+	{ "-perfResult", parsePerfResult },
 	{ "-replaytheater", parseReplayTheater },
 
 	// Export game stats as JSON alongside replay file.

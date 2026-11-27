@@ -352,7 +352,7 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 	GameMessageDisposition disp = KEEP_MESSAGE;
 
 	// Resume-from-replay catchup: no selecting until control is handed back
-	if(	!TheInGameUI->getInputEnabled() || (TheRecorder && TheRecorder->isResumeInputBlocked()) )
+	if(	!TheInGameUI->getInputEnabled() || (TheRecorder && TheRecorder->isLocalInputBlocked()) )
 	{
 		//Keep the message so the other translators (WindowXlat) can handle.
 		if( m_dragSelecting )

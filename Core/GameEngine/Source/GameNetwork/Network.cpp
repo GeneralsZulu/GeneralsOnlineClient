@@ -50,6 +50,7 @@
 #include "GameLogic/ScriptActions.h"
 #include "GameLogic/ScriptEngine.h"
 #include "Common/Recorder.h"
+#include "GameNetwork/PerfReplay.h"
 #include "GameClient/MessageBox.h"
 #include "GameClient/InGameUI.h"
 #include "Common/ReleaseLog.h"
@@ -657,11 +658,19 @@ void Network::GetCommandsFromCommandList() {
 	// and leaving one in TheCommandList would have it execute a frame later on its own: on
 	// the handoff frame that is a lone CRC with validation back on, a false "Not enough CRCs".
 	const Bool inCatchup = TheRecorder && TheRecorder->isResumeCatchupMode();
+	// Perf replay: the only orders this client puts on the wire are the replayed ones, sent from
+	// processCommand on the frame they were recorded on. Local orders are dropped; the live CRC still goes out.
+	const Bool inPerfReplay = PerfReplay::isActive();
 	GameMessage* msg = TheCommandList->getFirstMessage();
 	GameMessage* next = NULL;
 	while (msg != NULL) {
 		next = msg->next();
 		if (inCatchup && msg->getType() == GameMessage::MSG_LOGIC_CRC) {
+			TheCommandList->removeMessage(msg);
+			deleteInstance(msg);
+		}
+		else if (inPerfReplay && msg->getType() != GameMessage::MSG_LOGIC_CRC
+			&& msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES) {
 			TheCommandList->removeMessage(msg);
 			deleteInstance(msg);
 		}
@@ -727,6 +736,9 @@ Bool Network::processCommand(GameMessage* msg)
 
 			// Send command counts for all the frames we can.
 			for (Int i = m_lastFrameCompleted + 1; i < executionFrame; ++i) {
+				// Perf replay: frame i is still open until it is ticked, so the recorded orders of
+				// frame i land in this client's command count for frame i.
+				PerfReplay::sendCommandsForFrame(i, m_conMgr);
 				m_conMgr->processFrameTick(i);
 				//DEBUG_LOG(("Network::processCommand - calling processFrameTick for frame %d", i));
 				m_lastFrameCompleted = i;

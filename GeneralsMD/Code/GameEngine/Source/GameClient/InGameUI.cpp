@@ -3295,7 +3295,7 @@ Coord2D InGameUI::getScrollAmount()
 void InGameUI::setGUICommand(const CommandButton* command)
 {
 	// Resume-from-replay catchup: no GUI commands until control is handed back
-	if (TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK || TheRecorder->isResumeInputBlocked())
+	if (TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK || TheRecorder->isLocalInputBlocked())
 		return;
 
 	// sanity

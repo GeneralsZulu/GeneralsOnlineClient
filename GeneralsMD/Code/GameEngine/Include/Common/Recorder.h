@@ -26,8 +26,11 @@
 
 #include "Common/MessageStream.h"
 #include "GameNetwork/GameInfo.h"
+#include <vector>
 
 class File;
+
+namespace PerfReplay { Bool isActive(); } // PerfReplay.h; declared here so the input gate below needs no include
 
 /**
   * The ReplayGameInfo class holds information about the replay game and
@@ -187,6 +190,7 @@ public:
 	Bool isResumeCatchupLeadIn() const;              ///< catchup, within the last RESUME_LEADIN_SECONDS before handoff
 	Bool isResumeFreezeActive() const { return m_resumeFreezeStartMs != 0; } ///< handoff reached, holding the sim with a countdown
 	Bool isResumeInputBlocked() const { return isResumeCatchupMode() || isResumeFreezeActive(); }
+	Bool isLocalInputBlocked() const { return isResumeInputBlocked() || PerfReplay::isActive(); } ///< resume catchup/freeze, or a perf replay run: the player gives no orders
 	Bool isResumeCRCValidationSuppressed() const;    ///< catchup, and the run-ahead window after the handoff
 	Bool updateResumeFreeze();                       ///< pumped every engine frame by Network::update; TRUE while frames must not advance
 	// Rejoin a match in progress: one client rebuilds the game alone from the replay of the
@@ -197,6 +201,18 @@ public:
 	Bool isRejoin() const { return m_rejoinLiveFrame != 0; }
 	Bool isRejoinCatchup() const;                    ///< rebuilding alone: the logic frame has not reached the frame the others hold on
 	UnsignedInt getRejoinLiveFrame() const { return m_rejoinLiveFrame; }
+	/// One command record of a replay: the frame it executes on and the parsed message (player index set).
+	struct ReplayRecord
+	{
+		UnsignedInt frame;
+		GameMessage *msg;		///< owned by whoever receives the record
+	};
+	/// Perf replay: reads the header and walks every record after it, handing each one back instead of
+	/// feeding TheCommandList. lastFrame is the last frame with a complete record; a torn tail ends the
+	/// walk. Refuses while the recorder has a file open. The caller owns the messages.
+	Bool preloadReplayRecords(AsciiString filename, ReplayHeader &header, std::vector<ReplayRecord> &records, UnsignedInt &lastFrame);
+	/// Perf replay: select the determinism epoch of the replay being replayed live, as startResumeCatchup does.
+	void applyPerfReplayEpoch(const ReplayHeader &header);
 	UnsignedInt scanReplayLastFrame(AsciiString filename); ///< last frame with a complete record; walks the records, for recordings whose header was never finalized (crash) or whose tail is torn
 	void initControls();															///< Show or Hide the Replay controls
 
@@ -294,6 +310,7 @@ protected:
 	AsciiString readAsciiString();										///< Read the next string from m_file using ascii characters.
 	UnicodeString readUnicodeString();								///< Read the next string from m_file using unicode characters.
 	void readNextFrame();															///< Read the next frame number to execute a command on.
+	GameMessage *parseNextCommand();									///< Read the next record into a new GameMessage without touching TheCommandList. nullptr on a torn record.
 	Bool appendNextCommand();													///< Read the next GameMessage and append it to TheCommandList. FALSE on a torn record.
 	void writeArgument(GameMessageArgumentDataType type, const GameMessageArgumentType arg);
 	Bool readReplayBytes(void *dst, Int size);				///< read exactly size bytes; on a short read set m_replayShortRead and return FALSE
@@ -327,6 +344,7 @@ protected:
 
 	UnsignedInt m_replayAIFeatureVersion;						///< CURRENT for live games; loaded from the replay's extension block during playback.
 	ReplayEpoch m_replayEpoch;											///< CURRENT for live games; derived from the replay's recorded version during playback.
+	Bool m_perfReplayEpoch;													///< a perf replay run selected m_replayEpoch for its live (recording) game; see applyPerfReplayEpoch()
 	Int m_replayLegacyUpgradeKeyDelta;							///< Our binary's early-namekey count minus the recording binary's; see getReplayLegacyUpgradeKeyDelta().
 	static Int s_replayEpochOverride;								///< -replayEpoch command-line override; <0 = auto-detect from header.
 	UnsignedInt m_playbackStaleObjectRefs;					///< Replayed commands referencing objects missing from our world; see getPlaybackStaleObjectRefs().

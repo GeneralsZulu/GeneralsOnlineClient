@@ -42,6 +42,7 @@
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ShellMenuScheme.h"
 #include "GameLogic/GameLogic.h"
+#include "GameNetwork/PerfReplay.h"
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameNetwork/GameSpy/PeerDefsImplementation.h"
 
@@ -513,6 +514,22 @@ void Shell::showShell(Bool runInit)
 		// through to the normal shell is safe.
 	}
 
+	// Perf replay (-perfReplay): recreate the recorded match as a live LAN match, without a lobby.
+	// Like -watchReplay it starts on the first client update and not in GameEngine::init, which ends
+	// with resetSubsystems() and would wipe the players out from under a game started inline. A
+	// refusal exits the process here, so the main menu is never shown; any later call means the run
+	// is under way or over, and the shell has no business appearing either way.
+	if (PerfReplay::isRequested())
+	{
+		static Bool perfReplayStarted = FALSE;
+		if (!perfReplayStarted)
+		{
+			perfReplayStarted = TRUE;
+			PerfReplay::start();
+		}
+		return;
+	}
+
 	if (!TheGlobalData->m_initialFile.isEmpty() || !TheGlobalData->m_simulateReplays.empty())
 	{
 		return;
@@ -576,7 +593,7 @@ void Shell::showShellMap(Bool useShellMap)
 {
 	// we don't want any of this to show if we're loading straight into a file
 	if (TheGlobalData->m_initialFile.isNotEmpty() || !TheGameLogic || !TheGlobalData->m_simulateReplays.empty()
-		|| TheGlobalData->m_watchReplayFile.isNotEmpty())
+		|| TheGlobalData->m_watchReplayFile.isNotEmpty() || PerfReplay::isRequested())
 		return;
 	if (useShellMap && TheGlobalData->m_shellMapOn)
 	{

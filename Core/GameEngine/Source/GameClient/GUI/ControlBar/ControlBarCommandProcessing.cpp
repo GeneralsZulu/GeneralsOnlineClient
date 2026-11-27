@@ -130,7 +130,7 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 	// bail out before any side effects. The recorder's cullBadCommands is the
 	// backstop should a command message slip into the stream some other way.
 	//
-	if( rts::isViewerOnlyClient() || (TheRecorder && TheRecorder->isResumeInputBlocked()) )
+	if( rts::isViewerOnlyClient() || (TheRecorder && TheRecorder->isLocalInputBlocked()) )
 		return CBC_COMMAND_NOT_USED;
 
 	// get the command pointer from the control user data we put in the button

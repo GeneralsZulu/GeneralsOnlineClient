@@ -41,6 +41,7 @@
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/ResumeFromReplay.h"
+#include "GameNetwork/PerfReplay.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
@@ -412,6 +413,7 @@ RecorderClass::RecorderClass()
 	m_wasDesync = FALSE;
 	m_replayAIFeatureVersion = ZULU_AI_FEATURE_CURRENT;
 	m_replayEpoch = REPLAY_EPOCH_CURRENT;
+	m_perfReplayEpoch = FALSE;
 	m_replayLegacyUpgradeKeyDelta = 0;
 	m_playbackStaleObjectRefs = 0;
 	init(); // just for the heck of it.
@@ -554,7 +556,8 @@ RecorderClass::ReplayEpoch RecorderClass::getReplayEpoch() const
 	if (m_mode == RECORDERMODETYPE_PLAYBACK
 		|| m_mode == RECORDERMODETYPE_SIMULATION_PLAYBACK
 		|| m_mode == RECORDERMODETYPE_LIVE_OBSERVER
-		|| m_mode == RECORDERMODETYPE_RESUME_CATCHUP)
+		|| m_mode == RECORDERMODETYPE_RESUME_CATCHUP
+		|| m_perfReplayEpoch)
 	{
 		return m_replayEpoch;
 	}
@@ -566,7 +569,8 @@ Int RecorderClass::getReplayLegacyUpgradeKeyDelta() const
 	if (m_mode == RECORDERMODETYPE_PLAYBACK
 		|| m_mode == RECORDERMODETYPE_SIMULATION_PLAYBACK
 		|| m_mode == RECORDERMODETYPE_LIVE_OBSERVER
-		|| m_mode == RECORDERMODETYPE_RESUME_CATCHUP)
+		|| m_mode == RECORDERMODETYPE_RESUME_CATCHUP
+		|| m_perfReplayEpoch)
 	{
 		return m_replayLegacyUpgradeKeyDelta;
 	}
@@ -600,6 +604,7 @@ void RecorderClass::init() {
 	m_playbackFrameCount = 0;
 	m_replayAIFeatureVersion = ZULU_AI_FEATURE_CURRENT;
 	m_replayEpoch = REPLAY_EPOCH_CURRENT;
+	m_perfReplayEpoch = FALSE;
 	m_replayLegacyUpgradeKeyDelta = 0;
 	m_playbackStaleObjectRefs = 0;
 
@@ -998,6 +1003,10 @@ void RecorderClass::updateRecord()
 			const UnsignedInt armedSourceLastFrame = m_resumeArmedSourceLastFrame;
 			const UnsignedInt armedRejoinLiveFrame = m_rejoinArmedLiveFrame;
 			startRecording(diff, m_originalGameMode, rankPoints, maxFPS);
+			// Perf replay: the recording just started is a live match of a recorded one, so it runs
+			// under the epoch the original was recorded with (startRecording reset it).
+			if (PerfReplay::isActive())
+				applyPerfReplayEpoch(PerfReplay::getReplayHeader());
 			if (armedHandoffFrame != 0)
 			{
 				armResumeForNextGame(armedHandoffFrame, armedSourceLastFrame);
@@ -2183,12 +2192,12 @@ Bool RecorderClass::abortTornRecord(Int posBefore) {
 }
 
 /**
- * This reads the next command from the replay file and appends it to TheCommandList.
- * Returns FALSE when the record is incomplete (a
+ * This reads the next command record from the replay file and builds its GameMessage without
+ * touching TheCommandList. Returns nullptr when the record is incomplete (a
  * recording cut short by a crash ends in a torn record); the torn record is discarded and
  * m_nextFrame is set to -1 so the callers treat it as the end of the usable data.
  */
-Bool RecorderClass::appendNextCommand() {
+GameMessage *RecorderClass::parseNextCommand() {
 	// A replay record is [type][playerIndex][numTypes][argType,
 	// argCount]*[args]* with no length prefix, so it can only be validated by reading it
 	// whole. For a live observer the file is appended in arbitrary chunks and routinely
@@ -2200,7 +2209,7 @@ Bool RecorderClass::appendNextCommand() {
 	m_replayShortRead = FALSE;
 	GameMessage::Type type;
 	if (!readReplayBytes(&type, sizeof(type))) {
-		return abortTornRecord(posBefore);
+		{ abortTornRecord(posBefore); return nullptr; }
 	}
 
 	GameMessage* msg = newInstance(GameMessage)(type);
@@ -2221,7 +2230,7 @@ Bool RecorderClass::appendNextCommand() {
 	Int playerIndex = -1;
 	if (!readReplayBytes(&playerIndex, sizeof(playerIndex))) {
 		deleteInstance(msg);
-		return abortTornRecord(posBefore);
+		{ abortTornRecord(posBefore); return nullptr; }
 	}
 	msg->friend_setPlayerIndex(playerIndex);
 
@@ -2243,7 +2252,7 @@ Bool RecorderClass::appendNextCommand() {
 	Int totalArgs = 0;
 	if (!readReplayBytes(&numTypes, sizeof(numTypes))) {
 		deleteInstance(msg);
-		return abortTornRecord(posBefore);
+		{ abortTornRecord(posBefore); return nullptr; }
 	}
 
 	GameMessageParser* parser = newInstance(GameMessageParser)();
@@ -2253,7 +2262,7 @@ Bool RecorderClass::appendNextCommand() {
 		if (!readReplayBytes(&type, sizeof(type)) || !readReplayBytes(&numArgs, sizeof(numArgs))) {
 			deleteInstance(parser);
 			deleteInstance(msg);
-			return abortTornRecord(posBefore);
+			{ abortTornRecord(posBefore); return nullptr; }
 		}
 		parser->addArgType((GameMessageArgumentDataType)type, numArgs);
 		totalArgs += numArgs;
@@ -2270,7 +2279,7 @@ Bool RecorderClass::appendNextCommand() {
 		if (!readArgument(lasttype, msg)) {
 			deleteInstance(parser);
 			deleteInstance(msg);
-			return abortTornRecord(posBefore);
+			{ abortTornRecord(posBefore); return nullptr; }
 		}
 
 		--argsLeftForType;
@@ -2280,7 +2289,7 @@ Bool RecorderClass::appendNextCommand() {
 				deleteInstance(msg);
 				deleteInstance(parser);
 				m_nextFrame = -1;
-				return FALSE;
+				return nullptr;
 			}
 
 			parserArgType = parserArgType->getNext();
@@ -2298,8 +2307,23 @@ Bool RecorderClass::appendNextCommand() {
 		deleteInstance(msg);
 		deleteInstance(parser);
 		m_nextFrame = -1;
-		return FALSE;
+		return nullptr;
 	}
+
+	deleteInstance(parser);
+	parser = nullptr;
+	return msg;
+}
+
+/**
+ * This reads the next command from the replay file and appends it to TheCommandList.
+ * Returns FALSE when the record is incomplete; see parseNextCommand.
+ */
+Bool RecorderClass::appendNextCommand() {
+	GameMessage* msg = parseNextCommand();
+	if (msg == nullptr)
+		return FALSE;
+	const GameMessage::Type type = msg->getType();
 
 	if (type != GameMessage::MSG_BEGIN_NETWORK_MESSAGES && type != GameMessage::MSG_CLEAR_GAME_DATA && !m_doingAnalysis)
 	{
@@ -2311,8 +2335,6 @@ Bool RecorderClass::appendNextCommand() {
 		msg = nullptr;
 	}
 
-	deleteInstance(parser);
-	parser = nullptr;
 	return TRUE;
 }
 
@@ -2879,6 +2901,79 @@ UnsignedInt RecorderClass::scanReplayLastFrame(AsciiString filename)
 	m_doingAnalysis = savedAnalysis;
 	m_nextFrame = (UnsignedInt)-1;
 	return lastFrame;
+}
+
+/**
+ * Perf replay: the header and every record of a replay, handed back instead of discarded. Modeled on
+ * scanReplayLastFrame; the records are parsed by the same parseNextCommand as playback, but never
+ * reach TheCommandList. Must run before the recording of the perf match starts.
+ */
+Bool RecorderClass::preloadReplayRecords(AsciiString filename, ReplayHeader &header, std::vector<ReplayRecord> &records, UnsignedInt &lastFrame)
+{
+	lastFrame = 0;
+	if (m_file != nullptr || isPlaybackMode() || isResumeCatchupMode())
+	{
+		DEBUG_CRASH(("RecorderClass::preloadReplayRecords(%s) called while the recorder has a file open (mode %d)", filename.str(), m_mode));
+		return FALSE;
+	}
+
+	header.forPlayback = TRUE;
+	header.filename = filename;
+	if (!readReplayHeader(header))
+		return FALSE;
+
+	// difficulty, original game mode, rank points, max FPS (see playbackFile)
+	Int skipped[4];
+	if (m_file->read(skipped, sizeof(skipped)) != sizeof(skipped))
+	{
+		m_file->close();
+		m_file = nullptr;
+		return FALSE;
+	}
+
+	// ...then the Zulu extension block, or its magic would be read as a frame number.
+	readZuluReplayExtension();
+
+	UnsignedInt frame = 0;
+	while (m_file->read(&frame, sizeof(frame)) == sizeof(frame))
+	{
+		if (frame < lastFrame)
+			break; // torn tail: frame numbers only ever grow
+		m_nextFrame = frame;
+		GameMessage *msg = parseNextCommand();
+		if (msg == nullptr)
+			break; // torn record: everything before it is usable
+		ReplayRecord rec;
+		rec.frame = frame;
+		rec.msg = msg;
+		records.push_back(rec);
+		lastFrame = frame;
+	}
+
+	m_file->close();
+	m_file = nullptr;
+	// readReplayHeader left the recorder's own game info started; put it back.
+	m_gameInfo.endGame();
+	m_gameInfo.reset();
+	m_nextFrame = (UnsignedInt)-1;
+	// readZuluReplayExtension described the replay for playback; this is not one.
+	m_replayAIFeatureVersion = ZULU_AI_FEATURE_CURRENT;
+	return TRUE;
+}
+
+/**
+ * Perf replay: pick the epoch the replay was recorded under, exactly as startResumeCatchup does,
+ * honoring -replayEpoch. The getters only report it in playback modes, so a flag opens them for the
+ * live recording of the perf match.
+ */
+void RecorderClass::applyPerfReplayEpoch(const ReplayHeader &header)
+{
+	m_replayEpoch = (s_replayEpochOverride >= 0)
+		? (ReplayEpoch)s_replayEpochOverride
+		: deriveReplayEpochFromHeader(header);
+	m_replayLegacyUpgradeKeyDelta = legacyUpgradeKeyDeltaFromHeader(header);
+	m_perfReplayEpoch = TRUE;
+	RESUME_LOG("PerfReplay: replay determinism epoch = %d (override=%d)", (Int)m_replayEpoch, s_replayEpochOverride);
 }
 
 /**

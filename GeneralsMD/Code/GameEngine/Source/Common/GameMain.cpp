@@ -31,6 +31,7 @@
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
 #include "Common/ReplaySimulation.h"
+#include "GameNetwork/PerfReplay.h"
 
 
 /**
@@ -57,6 +58,8 @@ Int GameMain()
 	{
 		// run it
 		TheGameEngine->execute();
+		// A perf replay run reports its verdict as the exit code (0 when none was requested).
+		exitcode = PerfReplay::getExitCode();
 	}
 
 	// since execute() returned, we are exiting the game

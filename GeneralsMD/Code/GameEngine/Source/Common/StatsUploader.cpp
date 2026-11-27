@@ -44,6 +44,7 @@
 // typedef; the same guard CompressionManager.cpp uses keeps it out.
 #define __MACTYPES__
 #include <zlib.h>
+#include "GameNetwork/PerfReplay.h"
 #include <map>
 #include <string>
 #include <vector>
@@ -370,6 +371,8 @@ static void httpPostBytes(const AsciiString& url,
 
 void UploadStatsToServer(const AsciiString& url, const void *data, unsigned int dataLen, unsigned int seed)
 {
+	if (PerfReplay::isActive())
+		return; // a perf replay run never reaches external services
 	httpPostBytes(url, data, dataLen, "application/gzip", nullptr, seed, "Stats upload");
 }
 
@@ -754,6 +757,8 @@ void UploadReplayToServer(const AsciiString& url, const void *data, unsigned int
                           const AsciiString& filename, unsigned int seed,
                           const AsciiString& playerName)
 {
+	if (PerfReplay::isActive())
+		return; // a perf replay run never reaches external services
 	char nameBuf[256];
 	sanitizeMultipartFilename(filename.isEmpty() ? nullptr : filename.str(), nameBuf, sizeof(nameBuf));
 
@@ -3370,6 +3375,8 @@ void RadarvanIntelStart(const AsciiString& predictUrl,
 
 void RadarvanIntelStartForGame(const GameInfo *game)
 {
+	if (PerfReplay::isActive())
+		return; // a perf replay run never reaches external services
 	if (game == nullptr || TheGlobalData == nullptr)
 	{
 		RadarvanIntelReset();
@@ -4021,6 +4028,8 @@ void RadarvanReportReset(void)
 void RadarvanReportStart(const AsciiString& apiBaseUrl, int matchId, unsigned int maxWaitSec)
 {
 	RadarvanReportReset();
+	if (PerfReplay::isActive())
+		return; // a perf replay run never reaches external services
 	if (apiBaseUrl.isEmpty())
 		return;
 
@@ -4279,6 +4288,8 @@ static unsigned __stdcall telemetryThreadProc(void *arg)
 
 void StartMatchTelemetryUpload(const MatchTelemetryUpload& p)
 {
+	if (PerfReplay::isActive())
+		return; // a perf replay run never reaches external services
 	TelemetryJob *job = (TelemetryJob *)calloc(1, sizeof(TelemetryJob));
 	if (job == nullptr)
 		return;

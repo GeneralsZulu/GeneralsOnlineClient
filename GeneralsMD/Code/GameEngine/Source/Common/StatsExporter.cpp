@@ -33,6 +33,7 @@
 #include "GameLogic/Damage.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/GameInfo.h"
+#include "GameNetwork/PerfReplay.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/BattlePlanUpdate.h"
@@ -108,6 +109,10 @@ static Bool isGamePlayer(Player *player)
 
 bool StatsExporterHasMinHumansForUpload()
 {
+	// A perf replay run is a load test: it never uploads stats, replays or logs.
+	if (PerfReplay::isActive())
+		return false;
+
 	if (ThePlayerList == nullptr)
 		return false;
 

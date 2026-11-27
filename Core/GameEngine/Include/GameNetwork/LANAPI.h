@@ -375,6 +375,11 @@ public:
 	virtual UnicodeString GetMyName() override { return m_name; }                 ///< What's my name?
 	virtual LANGameInfo* GetMyGame() override { return m_currentGame; }					      ///< What's my Game?
 	virtual UnsignedInt GetLocalIP() { return m_localIP; }								///< What's my IP?
+
+	/// Perf replay (see PerfReplay): take over an already built game as the current one, without
+	/// init(), so the lobby socket is never bound and nothing is broadcast. Leaves the lobby and
+	/// menu flags off; update() does no lobby work afterwards.
+	void adoptPerfReplayGame( LANGameInfo *game, UnsignedInt localIP, const UnicodeString &name );
 	virtual void fillInLANMessage( LANMessage *msg ) override;																	///< Fill in default params
 	virtual void checkMOTD() override;
 protected:
@@ -420,6 +425,7 @@ protected:
 
 	Bool								m_isInLANMenu;		///< true while we are in a LAN menu (lobby, game options, direct connect)
 	Bool								m_inLobby;											///< Are we in the lobby (not in a game)?
+	Bool								m_perfReplayGame;								///< current game was adopted by a perf replay run: no lobby traffic
 	LANGameInfo *				m_currentGame;							///< Pointer to game (setup screen) we are currently in (null for lobby)
 	//LANGameInfo *m_currentGameInfo;			///< Pointer to game setup info we are currently in.
 

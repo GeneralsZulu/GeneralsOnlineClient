@@ -85,6 +85,7 @@
 #include "GameClient/LookAtXlat.h"
 
 #include "GameNetwork/NetworkInterface.h"
+#include "GameNetwork/PerfReplay.h"
 
 
 
@@ -285,6 +286,14 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 	}
 
 	setClearingGameData( TRUE );
+
+	// Perf replay: the match is over (the network has seen this client leave). Report it, and
+	// skip the score screen, which would upload a radarvan report and wait for a player.
+	if (PerfReplay::isActive())
+	{
+		showScoreScreen = FALSE;
+		PerfReplay::noteGameEnded();
+	}
 
 //	m_background = TheWindowManager->winCreateLayout("Menus/BlankWindow.wnd");
 //	DEBUG_ASSERTCRASH(m_background,("We Couldn't Load Menus/BlankWindow.wnd"));

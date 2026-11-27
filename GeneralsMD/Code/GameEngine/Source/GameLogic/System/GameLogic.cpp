@@ -126,6 +126,7 @@ struct QuitGameException {};
 
 DECLARE_PERF_TIMER(SleepyMaintenance)
 
+#include "GameNetwork/PerfReplay.h"
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 // If defined, the game times various units.
 #ifdef DO_UNIT_TIMINGS
@@ -4129,6 +4130,10 @@ void GameLogic::update()
 	UnsignedInt now = TheGameLogic->getFrame();
 	TheGameClient->setFrame(now);
 
+	// Perf replay: resolve this client's player, watch for the last recorded frame.
+	if (PerfReplay::isActive())
+		PerfReplay::onLogicFrame(now);
+
 	PROFILER_PLOT("LogicFrame", static_cast<int64_t>(now));
 
 	// Live observing: while the recorder is waiting for more
@@ -4203,6 +4208,10 @@ void GameLogic::update()
 		if (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_SIMULATION_PLAYBACK)
 			messageList = TheCommandList;
 		messageList->appendMessage(msg);
+
+		// Perf replay: compare against the recorded CRCs of this player (network game only).
+		if (generateForMP && !isPlayback && PerfReplay::isActive())
+			PerfReplay::noteLocalCRC(m_CRC);
 
 		DEBUG_LOG(("Appended %sCRC on frame %d: %8.8X", isPlayback ? "Playback " : "", m_frame, m_CRC));
 

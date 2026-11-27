@@ -63,6 +63,9 @@ This is a developer-facing inventory, not a player-facing changelog.
   fast-forward resume into a fresh lobby.
 - [headless-replay.md](headless-replay.md) — `[HEADLESS RESULT]`
   result lines and `-resultLog` JSON log for CI / batch replay processing.
+- [perf-replay.md](perf-replay.md) — `-perfReplay`: recreate a recorded
+  match as a live LAN match, one client per human slot, for repeatable
+  network and performance measurements.
 - [replay-data-versions.md](replay-data-versions.md) — Per-release
   `Zulu.big` archives shipped in `ReplayData\`, `ZuluLauncher
   -replaytheater` picker, `-watchReplay`, and why data (not just

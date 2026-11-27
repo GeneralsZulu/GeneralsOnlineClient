@@ -81,6 +81,7 @@ LANAPI::LANAPI(void) : m_transport(nullptr)
 	m_expiration = 0;
 	m_localIP = 0;
 	m_inLobby = true;
+	m_perfReplayGame = FALSE;
 	m_isInLANMenu = TRUE;
 	m_currentGame = nullptr;
 	m_broadcastAddr = INADDR_BROADCAST;
@@ -426,9 +427,22 @@ extern Bool LANSocketErrorDetected;
 extern UnsignedInt   s_pendingObserveHostIP;
 extern UnsignedShort s_pendingObservePort;
 
+void LANAPI::adoptPerfReplayGame( LANGameInfo *game, UnsignedInt localIP, const UnicodeString &name )
+{
+	m_currentGame = game;
+	m_localIP = localIP;
+	m_name = name;
+	m_inLobby = FALSE;
+	m_isInLANMenu = FALSE;
+	m_perfReplayGame = TRUE;
+}
+
 void LANAPI::update()
 {
 	if (LANbuttonPushed)
+		return;
+	// A perf replay run never init()ed the lobby transport: there is no lobby to service.
+	if (m_perfReplayGame)
 		return;
 	static const UnsignedInt LANAPIUpdateDelay = 200;
 	UnsignedInt now = timeGetTime();

@@ -112,6 +112,7 @@
 #include "../NGMP_interfaces.h"
 #include "../OnlineServices_Init.h"
 #include "../OnlineServices_StatsInterface.h"
+#include "GameNetwork/PerfReplay.h"
 
 
 //-----------------------------------------------------------------------------
@@ -751,7 +752,7 @@ static void rvShutdown(void)
 static void rvBegin(void)
 {
 	rvShutdown();
-	if (parent == nullptr || backdrop == nullptr || TheGlobalData->m_radarvanApiUrl.isEmpty())
+	if (parent == nullptr || backdrop == nullptr || TheGlobalData->m_radarvanApiUrl.isEmpty() || PerfReplay::isActive())
 		return;
 	if (screenType == SCORESCREEN_REPLAY && !TheRecorder->isMultiplayer())
 		return;
