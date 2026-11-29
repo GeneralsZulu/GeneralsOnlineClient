@@ -182,6 +182,48 @@ static DynamicVectorClass<RenderDeviceDescClass>	_RenderDeviceDescriptionTable;
 
 typedef IDirect3D8* (WINAPI* Direct3DCreate8Type) (UINT SDKVersion);
 Direct3DCreate8Type	Direct3DCreate8Ptr = nullptr;
+
+#if defined(GENERALS_ONLINE)
+// DXVK abort()s when no GPU offers Vulkan 1.3, so ask the Vulkan loader before loading it.
+// Minimal declarations instead of the Vulkan headers; apiVersion is the first field of VkPhysicalDeviceProperties.
+// shortcut: checks the API version only, not every feature DXVK needs; probe in a child process if that bites.
+static bool HasVulkan13Gpu()
+{
+	HMODULE vk = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (vk == nullptr) return false;
+	typedef int (__stdcall *CreateInstanceFn)(const void *, const void *, void **);
+	typedef int (__stdcall *EnumDevicesFn)(void *, unsigned int *, void **);
+	typedef void (__stdcall *GetPropsFn)(void *, void *);
+	typedef void (__stdcall *DestroyInstanceFn)(void *, const void *);
+	CreateInstanceFn createInstance = (CreateInstanceFn)GetProcAddress(vk, "vkCreateInstance");
+	EnumDevicesFn enumDevices = (EnumDevicesFn)GetProcAddress(vk, "vkEnumeratePhysicalDevices");
+	GetPropsFn getProps = (GetPropsFn)GetProcAddress(vk, "vkGetPhysicalDeviceProperties");
+	DestroyInstanceFn destroyInstance = (DestroyInstanceFn)GetProcAddress(vk, "vkDestroyInstance");
+	const unsigned int VK13 = (1u << 22) | (3u << 12);
+	bool found = false;
+	if (createInstance && enumDevices && getProps && destroyInstance) {
+		struct { unsigned int sType; const void *pNext; const char *appName; unsigned int appVersion; const char *engineName; unsigned int engineVersion; unsigned int apiVersion; }
+			app = { 0, nullptr, "ZuluGO", 0, "WW3D", 0, VK13 };
+		struct { unsigned int sType; const void *pNext; unsigned int flags; const void *app; unsigned int layers; const char *const *layerNames; unsigned int exts; const char *const *extNames; }
+			info = { 1, nullptr, 0, &app, 0, nullptr, 0, nullptr };
+		void *instance = nullptr;
+		if (createInstance(&info, nullptr, &instance) == 0 && instance) {
+			void *devices[16];
+			unsigned int count = 16;
+			if (enumDevices(instance, &count, devices) >= 0) {
+				for (unsigned int d = 0; d < count && !found; ++d) {
+					unsigned int props[512] = {}; // VkPhysicalDeviceProperties is under 1 KB
+					getProps(devices[d], props);
+					found = props[0] >= VK13;
+				}
+			}
+			destroyInstance(instance, nullptr);
+		}
+	}
+	FreeLibrary(vk);
+	return found;
+}
+#endif
 HINSTANCE D3D8Lib = nullptr;
 
 DX8_CleanupHook* DX8Wrapper::m_pCleanupHook = nullptr;
@@ -310,8 +352,9 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
             strlcat(conf, "dxvk.conf", MAX_PATH);
             if (!GetEnvironmentVariableA("DXVK_CONFIG_FILE", nullptr, 0))
                 SetEnvironmentVariableA("DXVK_CONFIG_FILE", conf);
-            D3D8Lib = LoadLibraryExA(dxvkPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-            WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "FAILED", dxvkPath));
+            if (HasVulkan13Gpu())
+                D3D8Lib = LoadLibraryExA(dxvkPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "skipped (no Vulkan 1.3 GPU or load failed)", dxvkPath));
         }
         if (D3D8Lib == nullptr) {
             LoadLibrary("dxwrapper_go.dll");
