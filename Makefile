@@ -110,7 +110,8 @@ TMP_EXE      := $(TMP_DIR)/$(EXE_NAME)
 TMP_EXE_LOG  := $(TMP_DIR)/$(EXE_LOG_NAME)
 TMP_LAUNCHER := $(TMP_DIR)/$(LAUNCHER_NAME)
 
-ASSET_FILES := $(shell find $(ASSETS_DIR) -type f 2>/dev/null)
+# Spaces escaped for make: the HD art has names like "housecolor khan.dds".
+ASSET_FILES := $(shell find $(ASSETS_DIR) -type f 2>/dev/null | sed 's/ /\\ /g')
 
 # Empty-archive seed bytes for `big add` to work against. The Go BIGF library
 # refuses to open a missing or zero-byte file, so we hand-roll a 16-byte
@@ -711,6 +712,8 @@ define go_stage_payload
 		[ -e "$$built" ] || { echo "ERROR: $$built missing -- did the build run?"; exit 1; }; \
 		cmp -s "$$built" "$$staged" || { echo "ERROR: $$staged is not the DLL this build produced ($$built); that is how 2.1.0/2.1.1 shipped a stale copy"; exit 1; }; \
 	done
+	@# D3D9 shim (dxwrapper as dxwrapper_go.dll, which the client loads if present) and its config.
+	cp installer/d3d9/dxwrapper_go.dll installer/d3d9/dxwrapper_go.ini "$(1)/"
 	@# Windows Smart App Control blocks an unsigned DLL with no reputation
 	@# (libssl-3.dll, 11/13), so sign our builds of them. After the stale
 	@# DLL check above, and before the VC runtime, which Microsoft signs.
