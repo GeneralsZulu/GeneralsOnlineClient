@@ -714,6 +714,9 @@ define go_stage_payload
 	done
 	@# D3D9 shim (dxwrapper as dxwrapper_go.dll, which the client loads if present) and its config.
 	cp installer/d3d9/dxwrapper_go.dll installer/d3d9/dxwrapper_go.ini "$(1)/"
+	@# DXVK (Vulkan); the client prefers dxvk\d3d8.dll over the shim when present.
+	mkdir -p "$(1)/dxvk" && cp installer/dxvk/* "$(1)/dxvk/"
+	$(SIGN) "$(1)"/dxvk/*.dll
 	@# Windows Smart App Control blocks an unsigned DLL with no reputation
 	@# (libssl-3.dll, 11/13), so sign our builds of them. After the stale
 	@# DLL check above, and before the VC runtime, which Microsoft signs.

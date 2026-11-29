@@ -294,8 +294,29 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
 
 	if (!lite) {
 #if defined(GENERALS_ONLINE)
-        LoadLibrary("dxwrapper_go.dll");
-        D3D8Lib = LoadLibraryEx("D3D8.DLL", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); // dont load the local hooked d3d8
+        // DXVK (D3D8 on Vulkan) if dxvk\d3d8.dll sits next to the exe; its d3d9.dll and dxvk.conf live there too.
+        char dxvkDir[MAX_PATH];
+        DWORD n = GetModuleFileNameA(nullptr, dxvkDir, MAX_PATH);
+        while (n > 0 && dxvkDir[n - 1] != '\\') --n;
+        dxvkDir[n] = '\0';
+        strlcat(dxvkDir, "dxvk\\", MAX_PATH);
+        char dxvkPath[MAX_PATH];
+        strlcpy(dxvkPath, dxvkDir, MAX_PATH);
+        strlcat(dxvkPath, "d3d8.dll", MAX_PATH);
+        D3D8Lib = nullptr;
+        if (n > 0 && GetFileAttributesA(dxvkPath) != INVALID_FILE_ATTRIBUTES) {
+            char conf[MAX_PATH];
+            strlcpy(conf, dxvkDir, MAX_PATH);
+            strlcat(conf, "dxvk.conf", MAX_PATH);
+            if (!GetEnvironmentVariableA("DXVK_CONFIG_FILE", nullptr, 0))
+                SetEnvironmentVariableA("DXVK_CONFIG_FILE", conf);
+            D3D8Lib = LoadLibraryExA(dxvkPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "FAILED", dxvkPath));
+        }
+        if (D3D8Lib == nullptr) {
+            LoadLibrary("dxwrapper_go.dll");
+            D3D8Lib = LoadLibraryEx("D3D8.DLL", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); // dont load the local hooked d3d8
+        }
 #else
         D3D8Lib = LoadLibrary("D3D8.DLL");
 #endif
