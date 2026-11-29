@@ -352,8 +352,27 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
             strlcat(conf, "dxvk.conf", MAX_PATH);
             if (!GetEnvironmentVariableA("DXVK_CONFIG_FILE", nullptr, 0))
                 SetEnvironmentVariableA("DXVK_CONFIG_FILE", conf);
-            if (HasVulkan13Gpu())
+            if (HasVulkan13Gpu()) {
+                // Post-processing (SMAA, sharpening): ReShade's Vulkan layer from reshade\ next to the exe, if present.
+                // Set after the probe so the probe instance stays plain. No network or input hooks: config is in ReShade.ini.
+                char reshadeDir[MAX_PATH];
+                strlcpy(reshadeDir, dxvkDir, MAX_PATH);
+                reshadeDir[strlen(reshadeDir) - 5] = '\0'; // drop "dxvk\"
+                strlcat(reshadeDir, "reshade", MAX_PATH);
+                char reshadeJson[MAX_PATH];
+                strlcpy(reshadeJson, reshadeDir, MAX_PATH);
+                strlcat(reshadeJson, "\\ReShade32.json", MAX_PATH);
+                if (GetFileAttributesA(reshadeJson) != INVALID_FILE_ATTRIBUTES) {
+                    SetEnvironmentVariableA("VK_ADD_LAYER_PATH", reshadeDir);
+                    SetEnvironmentVariableA("VK_LAYER_PATH", reshadeDir); // loaders older than VK_ADD_LAYER_PATH
+                    SetEnvironmentVariableA("VK_INSTANCE_LAYERS", "VK_LAYER_reshade");
+                    SetEnvironmentVariableA("RESHADE_BASE_PATH_OVERRIDE", reshadeDir);
+                    SetEnvironmentVariableA("RESHADE_DISABLE_NETWORK_HOOK", "1");
+                    SetEnvironmentVariableA("RESHADE_DISABLE_INPUT_HOOK", "1");
+                    WWDEBUG_SAY(("ReShade layer enabled: %s", reshadeDir));
+                }
                 D3D8Lib = LoadLibraryExA(dxvkPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            }
             WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "skipped (no Vulkan 1.3 GPU or load failed)", dxvkPath));
         }
         if (D3D8Lib == nullptr) {

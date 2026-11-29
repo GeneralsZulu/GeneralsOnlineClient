@@ -717,6 +717,8 @@ define go_stage_payload
 	@# DXVK (Vulkan); the client prefers dxvk\d3d8.dll over the shim when present.
 	mkdir -p "$(1)/dxvk" && cp installer/dxvk/* "$(1)/dxvk/"
 	$(SIGN) "$(1)"/dxvk/*.dll
+	@# ReShade Vulkan layer (SMAA + CAS), enabled by the client only on the DXVK path. Signed upstream.
+	cp -r installer/reshade "$(1)/reshade"
 	@# Windows Smart App Control blocks an unsigned DLL with no reputation
 	@# (libssl-3.dll, 11/13), so sign our builds of them. After the stale
 	@# DLL check above, and before the VC runtime, which Microsoft signs.
