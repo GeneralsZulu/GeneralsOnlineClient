@@ -28,6 +28,8 @@
 #include "GameClient/Shell.h"
 #include "GameClient/MapUtil.h"
 #include "GameLogic/GameLogic.h"
+#include "GameNetwork/MapDownloadHook.h"
+#include "GameNetwork/ResumeFromReplay.h"
 
 std::string Base64Encode(const std::vector<uint8_t>& data);
 std::vector<uint8_t> Base64Decode(const std::string& encodedData);
@@ -83,6 +85,7 @@ void NGMP_OnlineServices_LivestreamInterface::Tick()
 {
 	const int64_t nowMS = NowMS();
 	TickStreamer(nowMS);
+	PollMapDownload();
 	TickObserver(nowMS);
 }
 
@@ -301,12 +304,6 @@ bool NGMP_OnlineServices_LivestreamInterface::StartWatching(const LivestreamEntr
 	{
 		return false;
 	}
-	// The replay names the map; without it startNewGame has nothing to load.
-	if (!HasMapFor(stream))
-	{
-		NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: map %s is not installed, not watching lobby %lld", stream.map_path.c_str(), (long long)lobbyID);
-		return false;
-	}
 
 	// Start the local file empty; the service replays the stream from byte 0.
 	TheFileSystem->createDirectory(RecorderClass::getReplayDir());
@@ -327,6 +324,10 @@ bool NGMP_OnlineServices_LivestreamInterface::StartWatching(const LivestreamEntr
 	m_watchFailures = 0;
 	m_watchFirstBytesMS = 0;
 	m_watchFirstBytesFrom = 0;
+	m_watchMapState = WATCHMAP_UNCHECKED;
+	m_watchMapCRC = 0;
+	m_watchMapHeaderAttempts = 0;
+	m_pendingNotice = WATCHNOTICE_NONE;
 	++m_watchGeneration;
 	NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: watching lobby %lld into %s", (long long)lobbyID, GetObserverFilePath().str());
 	return true;
@@ -353,6 +354,9 @@ void NGMP_OnlineServices_LivestreamInterface::StopWatching()
 	m_watchPlaybackStarted = false;
 	m_watchEnded = false;
 	m_watchRequestInFlight = false;
+	m_watchMapState = WATCHMAP_UNCHECKED;
+	m_watchMapCRC = 0;
+	m_watchMapHeaderAttempts = 0;
 	++m_watchGeneration;
 	if (TheRecorder != nullptr)
 	{
@@ -380,9 +384,25 @@ void NGMP_OnlineServices_LivestreamInterface::TickObserver(int64_t nowMS)
 		// itself. A stream that ended before playback could even start is simply dropped.
 		if (!m_watchPlaybackStarted)
 		{
-			StopWatching();
+			if (m_watchMapState == WATCHMAP_DOWNLOADING)
+			{
+				TryStartPlayback(); // a short stream still plays once the map arrives
+			}
+			else
+			{
+				StopWatching();
+			}
 		}
 		return;
+	}
+
+	if (!m_watchPlaybackStarted && m_watchFrom > 0)
+	{
+		TryStartPlayback();
+		if (!IsWatching())
+		{
+			return;
+		}
 	}
 
 	if (m_watchRequestInFlight || nowMS - m_watchLastPollMS < WATCH_POLL_INTERVAL_MS)
@@ -490,26 +510,144 @@ void NGMP_OnlineServices_LivestreamInterface::PollObserver()
 				}
 			}
 
-			const bool bReadyToStart = m_watchFrom > 0 && (m_watchEnded || NowMS() - m_watchFirstBytesMS >= WATCH_START_GRACE_MS);
-			if (!m_watchPlaybackStarted && bReadyToStart)
-			{
-				if (TheShell == nullptr || !TheShell->isShellActive() || TheShell->top() == nullptr || TheGameLogic == nullptr || TheGameLogic->isLoadingMap())
-				{
-					return; // try again on the next poll
-				}
-				AsciiString fileName = WATCH_FILE_NAME;
-				fileName.concat(RecorderClass::getReplayExtention());
-				TheRecorder->setLiveObserverStreamOpen(!m_watchEnded);
-				if (!TheRecorder->playbackFileLiveObserver(fileName))
-				{
-					NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: playback of %s could not start", fileName.str());
-					StopWatching();
-					return;
-				}
-				m_watchPlaybackStarted = true;
-				TheRecorder->noteLiveObserverBytes((Int)m_watchFrom);
-			}
+			TryStartPlayback();
 		});
+}
+
+void NGMP_OnlineServices_LivestreamInterface::TryStartPlayback()
+{
+	const bool bReadyToStart = m_watchFrom > 0 && (m_watchEnded || NowMS() - m_watchFirstBytesMS >= WATCH_START_GRACE_MS);
+	if (!IsWatching() || m_watchPlaybackStarted || !bReadyToStart)
+	{
+		return;
+	}
+	if (TheShell == nullptr || !TheShell->isShellActive() || TheShell->top() == nullptr || TheGameLogic == nullptr || TheGameLogic->isLoadingMap())
+	{
+		return; // try again later
+	}
+	if (!EnsureWatchMap())
+	{
+		if (m_watchMapState == WATCHMAP_FAILED)
+		{
+			StopWatching();
+		}
+		return;
+	}
+	AsciiString fileName = WATCH_FILE_NAME;
+	fileName.concat(RecorderClass::getReplayExtention());
+	TheRecorder->setLiveObserverStreamOpen(!m_watchEnded);
+	if (!TheRecorder->playbackFileLiveObserver(fileName))
+	{
+		NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: playback of %s could not start", fileName.str());
+		StopWatching();
+		return;
+	}
+	m_watchPlaybackStarted = true;
+	TheRecorder->noteLiveObserverBytes((Int)m_watchFrom);
+}
+
+NGMP_OnlineServices_LivestreamInterface::WatchNotice NGMP_OnlineServices_LivestreamInterface::ConsumeWatchNotice()
+{
+	WatchNotice n = m_pendingNotice;
+	m_pendingNotice = WATCHNOTICE_NONE;
+	return n;
+}
+
+bool NGMP_OnlineServices_LivestreamInterface::EnsureWatchMap()
+{
+	if (m_watchMapState == WATCHMAP_READY)
+		return true;
+	if (m_watchMapState != WATCHMAP_UNCHECKED)
+		return false;
+
+	AsciiString fileName = WATCH_FILE_NAME;
+	fileName.concat(RecorderClass::getReplayExtention());
+	RecorderClass::ReplayHeader header;
+	ReplayGameInfo info;
+	const MapMetaData* mapData = nullptr;
+	if (!readReplayMapInfo(fileName, header, info, mapData))
+	{
+		++m_watchMapHeaderAttempts;
+		if (m_watchMapHeaderAttempts >= 10)
+		{
+			NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: replay header unreadable after %d attempts, leaving it to playback", m_watchMapHeaderAttempts);
+			m_watchMapState = WATCHMAP_READY;
+			return true;
+		}
+		return false;
+	}
+	if (mapData != nullptr)
+	{
+		m_watchMapState = WATCHMAP_READY;
+		return true;
+	}
+
+	const UnsignedInt crc = info.getMapCRC();
+	UnsignedInt mask = (UnsignedInt)info.getMapContentsMask();
+	if (mask == 0)
+		mask = 0x7E;
+	if (crc == 0 || info.getMap().isEmpty() || TheMapDownloadStartHook == nullptr || TheMapDownloadPollHook == nullptr || m_mapDownloadInFlight)
+	{
+		NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: map %s is missing and cannot be downloaded (crc=%u inflight=%d)", info.getMap().str(), crc, m_mapDownloadInFlight ? 1 : 0);
+		m_watchMapState = WATCHMAP_FAILED;
+		m_pendingNotice = WATCHNOTICE_MAP_FAILED;
+		return false;
+	}
+	if (TheMapDownloadStartHook(info.getMap(), crc, mask))
+	{
+		m_mapDownloadInFlight = true;
+		m_watchMapState = WATCHMAP_DOWNLOADING;
+		m_watchMapCRC = crc;
+		NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: downloading map %s crc=%u for lobby %lld", info.getMap().str(), crc, (long long)m_watchLobbyID);
+		m_pendingNotice = WATCHNOTICE_MAP_DOWNLOADING;
+		return false;
+	}
+	NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: map download for %s could not start", info.getMap().str());
+	m_watchMapState = WATCHMAP_FAILED;
+	m_pendingNotice = WATCHNOTICE_MAP_FAILED;
+	return false;
+}
+
+void NGMP_OnlineServices_LivestreamInterface::PollMapDownload()
+{
+	if (!m_mapDownloadInFlight)
+		return;
+	if (TheMapDownloadPollHook == nullptr)
+	{
+		m_mapDownloadInFlight = false;
+		return;
+	}
+	const MapDownloadStatus status = TheMapDownloadPollHook();
+	if (status == MAPDOWNLOAD_PENDING)
+		return;
+	m_mapDownloadInFlight = false;
+	if (!IsWatching() || m_watchMapState != WATCHMAP_DOWNLOADING)
+		return;
+
+	bool ok = false;
+	if (status == MAPDOWNLOAD_INSTALLED)
+	{
+		AsciiString fileName = WATCH_FILE_NAME;
+		fileName.concat(RecorderClass::getReplayExtention());
+		RecorderClass::ReplayHeader header;
+		ReplayGameInfo info;
+		const MapMetaData* mapData = nullptr;
+		if (readReplayMapInfo(fileName, header, info, mapData) && mapData != nullptr && info.getMapCRC() == m_watchMapCRC)
+			ok = true;
+	}
+	if (ok)
+	{
+		m_watchMapState = WATCHMAP_READY;
+		m_pendingNotice = WATCHNOTICE_MAP_DOWNLOADED;
+	}
+	else
+	{
+		NetworkLog(ELogVerbosity::LOG_RELEASE, "Livestream: map download failed");
+		m_watchMapState = WATCHMAP_FAILED;
+		m_pendingNotice = WATCHNOTICE_MAP_FAILED;
+		// TryStartPlayback sees FAILED and stops the watch.
+		TryStartPlayback();
+	}
 }
 
 bool NGMP_OnlineServices_LivestreamInterface::AppendObserverBytes(const std::vector<uint8_t>& bytes)

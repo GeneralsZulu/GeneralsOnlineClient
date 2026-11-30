@@ -359,13 +359,9 @@ Bool handleLobbySlashCommands(UnicodeString uText, Bool *wasRateLimited)
 			GadgetListBoxAddEntryText(listboxLobbyChat, UnicodeString(L"No such match. Type /watch to list the matches in progress first."), GameMakeColor(255, 0, 0, 255), -1, -1);
 			return TRUE; // was a slash command
 		}
-		if (!pLivestreams->HasMapFor(streams[choice - 1]))
-		{
-			GadgetListBoxAddEntryText(listboxLobbyChat, UnicodeString(L"You do not have that match's map installed."), GameMakeColor(255, 0, 0, 255), -1, -1);
-			return TRUE; // was a slash command
-		}
 		if (pLivestreams->StartWatching(streams[choice - 1]))
 		{
+			// a missing map is announced by the watch notice once its download starts
 			GadgetListBoxAddEntryText(listboxLobbyChat, UnicodeString(L"Joining the stream. Playback starts as soon as the broadcast delay has passed."), GameSpyColor[GSCOLOR_CHAT_NORMAL], -1, -1);
 		}
 		else
@@ -1940,6 +1936,27 @@ void WOLLobbyMenuUpdate( WindowLayout * layout, void *userData)
 		return;
 	}
 
+	{
+		NGMP_OnlineServices_LivestreamInterface* pLive = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LivestreamInterface>();
+		if (pLive != nullptr && listboxLobbyChat != nullptr)
+		{
+			switch (pLive->ConsumeWatchNotice())
+			{
+			case NGMP_OnlineServices_LivestreamInterface::WATCHNOTICE_MAP_DOWNLOADING:
+				GadgetListBoxAddEntryText(listboxLobbyChat, TheGameText->FETCH_OR_SUBSTITUTE("GUI:LiveGamesMapDownloading", L"Downloading the match's map. Playback starts once it is installed."), GameSpyColor[GSCOLOR_CHAT_NORMAL], -1, -1);
+				break;
+			case NGMP_OnlineServices_LivestreamInterface::WATCHNOTICE_MAP_DOWNLOADED:
+				GadgetListBoxAddEntryText(listboxLobbyChat, TheGameText->FETCH_OR_SUBSTITUTE("GUI:LiveGamesMapDownloaded", L"Map downloaded."), GameSpyColor[GSCOLOR_CHAT_NORMAL], -1, -1);
+				break;
+			case NGMP_OnlineServices_LivestreamInterface::WATCHNOTICE_MAP_FAILED:
+				GadgetListBoxAddEntryText(listboxLobbyChat, TheGameText->FETCH_OR_SUBSTITUTE("GUI:LiveGamesMapFailed", L"Could not download the match's map, so it cannot be watched."), GameMakeColor(255, 0, 0, 255), -1, -1);
+				break;
+			default:
+				break;
+			}
+		}
+	}
+
 	if(justEntered)
 	{
 		if(initialGadgetDelay == 1)
@@ -2618,10 +2635,6 @@ WindowMsgHandledType WOLLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					if (pLivestreams == nullptr || row < 0 || row >= (Int)pLivestreams->GetLastStreamList().size())
 					{
 						GSMessageBoxOk(TheGameText->fetch("GUI:Error"), TheGameText->fetch("GUI:NoGameSelected"), NULL);
-					}
-					else if (!pLivestreams->HasMapFor(pLivestreams->GetLastStreamList()[row]))
-					{
-						GSMessageBoxOk(TheGameText->fetch("GUI:Error"), TheGameText->FETCH_OR_SUBSTITUTE("GUI:LiveGamesNoMap", L"You do not have that match's map installed."), NULL);
 					}
 					else if (pLivestreams->StartWatching(pLivestreams->GetLastStreamList()[row]))
 					{

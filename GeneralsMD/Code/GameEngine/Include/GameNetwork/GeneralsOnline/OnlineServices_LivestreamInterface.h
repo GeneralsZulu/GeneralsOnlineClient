@@ -51,11 +51,15 @@ public:
 	// Observer side.
 	void ListStreams(std::function<void(bool bSuccess, std::vector<LivestreamEntry> streams)> cb);
 	const std::vector<LivestreamEntry>& GetLastStreamList() const { return m_lastStreamList; }
-	bool StartWatching(const LivestreamEntry& stream); ///< false if already watching, not on the shell, or the map is missing
+	bool StartWatching(const LivestreamEntry& stream); ///< false if already watching or not on the shell; a missing map is downloaded before playback
 	void StopWatching();
 	void CancelWatchIfNotStarted(); ///< leaving the lobby screen before playback began drops the watch
 	bool HasMapFor(const LivestreamEntry& stream) const;
 	bool IsWatching() const { return m_watchLobbyID != -1; }
+
+	// One-shot messages for the lobby UI (the network layer does not touch GUI code).
+	enum WatchNotice { WATCHNOTICE_NONE, WATCHNOTICE_MAP_DOWNLOADING, WATCHNOTICE_MAP_DOWNLOADED, WATCHNOTICE_MAP_FAILED };
+	WatchNotice ConsumeWatchNotice(); ///< returns the pending notice (last one wins) and clears it
 
 	// Streamer side (lobby owner while recording an online match).
 	bool IsStreaming() const { return m_streamLobbyID != -1; }
@@ -70,6 +74,9 @@ private:
 	// observer
 	void TickObserver(int64_t nowMS);
 	void PollObserver();
+	void TryStartPlayback();
+	bool EnsureWatchMap();
+	void PollMapDownload();
 	bool AppendObserverBytes(const std::vector<uint8_t>& bytes);
 	AsciiString GetObserverFilePath() const;
 
@@ -94,5 +101,11 @@ private:
 	int m_watchFailures = 0;
 	uint32_t m_watchGeneration = 0;
 	int64_t m_watchFirstBytesMS = 0;  // when the first bytes landed; playback starts a little after, once the header is surely whole
+	enum WatchMapState { WATCHMAP_UNCHECKED, WATCHMAP_READY, WATCHMAP_DOWNLOADING, WATCHMAP_FAILED };
+	WatchMapState m_watchMapState = WATCHMAP_UNCHECKED;
+	UnsignedInt m_watchMapCRC = 0;
+	int m_watchMapHeaderAttempts = 0;
+	bool m_mapDownloadInFlight = false; // not reset by StopWatching: holds the shared download slot until the poll hook reports a result
+	WatchNotice m_pendingNotice = WATCHNOTICE_NONE;
 	int64_t m_watchFirstBytesFrom = 0;  // bumped per StartWatching so a stale poll reply cannot land in a new file
 };
