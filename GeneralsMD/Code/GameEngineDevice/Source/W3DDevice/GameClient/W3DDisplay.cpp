@@ -44,6 +44,7 @@ static void drawFramerateBar();
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/FramePacer.h"
+#include "Common/ReleaseLog.h"
 #include "Common/AdaptiveQuality.h"
 #include "Common/ThingFactory.h"
 #include "Common/GlobalData.h"
@@ -980,6 +981,21 @@ void W3DDisplay::init()
 			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
 			DEBUG_CRASH( ("Unable to set render device") );
 			return;
+		}
+
+		{
+			// One line of hardware specs for reading perf and netstat reports.
+			const RenderDeviceDescClass &gpu = WW3D::Get_Render_Device_Desc();
+			const D3DADAPTER_IDENTIFIER8 &adapter = gpu.Get_Adapter_Identifier();
+			SYSTEM_INFO sysInfo;
+			GetSystemInfo(&sysInfo);
+			AsciiString cpuName(CPUDetectClass::Get_Processor_String());
+			cpuName.trim(); // the CPUID brand string is space padded
+			ReleaseLog("HARDWARE: cpu='%s' threads=%u mhz=%d ram=%uMB gpu='%s' pci=%04X:%04X driver=%s",
+				cpuName.str(), (unsigned)sysInfo.dwNumberOfProcessors,
+				CPUDetectClass::Get_Processor_Speed(),
+				(unsigned)(CPUDetectClass::Get_Total_Physical_Memory() / (1024 * 1024)),
+				gpu.Get_Device_Name(), (unsigned)adapter.VendorId, (unsigned)adapter.DeviceId, gpu.Get_Driver_Version());
 		}
 
 		//Check if level was never set and default to setting most suitable for system.
