@@ -34,7 +34,9 @@
 #include "Common/ReleaseLog.h"
 #include "Common/version.h"
 #include "GameClient/MapUtil.h"
+#include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Object.h"
 #include "GameNetwork/ConnectionManager.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/LANAPI.h"
@@ -83,6 +85,22 @@ namespace
 	std::vector<RecordedCRC> s_recordedCRCs;               ///< every MSG_LOGIC_CRC record, in file order
 	std::vector<UnsignedInt> s_ownCRCs;                    ///< this player's recorded CRCs
 	size_t s_nextCommand = 0;                              ///< first command of s_commands not yet sent
+
+	// Camera: the multiplayer recording has no camera, so the view follows this player's own
+	// recorded orders (their target spot or object), driven by logic frames so every run draws the same.
+	struct CameraTarget
+	{
+		UnsignedInt frame;
+		Coord3D pos;
+		ObjectID obj;  ///< INVALID_ID: use pos
+	};
+	std::vector<CameraTarget> s_cameraTargets;
+	size_t s_nextCameraTarget = 0;
+	CameraTarget s_pendingCamera;
+	Bool s_hasPendingCamera = FALSE;
+	UnsignedInt s_lastCameraFrame = 0;
+	const UnsignedInt CAMERA_MIN_FRAMES = 60;              ///< at most one camera move per 60 logic frames
+
 	Bool s_resolved = FALSE;
 	Int s_playerIndex = -1;
 
@@ -332,6 +350,57 @@ namespace
 		}
 		s_commands.clear();
 		s_nextCommand = 0;
+		std::vector<CameraTarget>().swap(s_cameraTargets);
+		s_nextCameraTarget = 0;
+		s_hasPendingCamera = FALSE;
+	}
+
+	// The first location argument of an order, else its first object.
+	void addCameraTarget(const RecorderClass::ReplayRecord &rec)
+	{
+		CameraTarget t;
+		t.frame = rec.frame;
+		t.pos.zero();
+		t.obj = INVALID_ID;
+		const Int count = rec.msg->getArgumentCount();
+		for (Int a = 0; a < count; ++a)
+		{
+			const GameMessageArgumentDataType type = rec.msg->getArgumentDataType(a);
+			if (type == ARGUMENTDATATYPE_LOCATION)
+			{
+				t.pos = rec.msg->getArgument(a)->location;
+				t.obj = INVALID_ID;
+				s_cameraTargets.push_back(t);
+				return;
+			}
+			if (type == ARGUMENTDATATYPE_OBJECTID && t.obj == INVALID_ID)
+				t.obj = rec.msg->getArgument(a)->objectID;
+		}
+		if (t.obj != INVALID_ID)
+			s_cameraTargets.push_back(t);
+	}
+
+	// Look at the newest own order up to this frame, at most once per CAMERA_MIN_FRAMES.
+	void followCamera(UnsignedInt frame)
+	{
+		while (s_nextCameraTarget < s_cameraTargets.size() && s_cameraTargets[s_nextCameraTarget].frame <= frame)
+		{
+			s_pendingCamera = s_cameraTargets[s_nextCameraTarget++];
+			s_hasPendingCamera = TRUE;
+		}
+		if (!s_hasPendingCamera || TheTacticalView == nullptr || frame < s_lastCameraFrame + CAMERA_MIN_FRAMES)
+			return;
+		s_hasPendingCamera = FALSE;
+		Coord3D pos = s_pendingCamera.pos;
+		if (s_pendingCamera.obj != INVALID_ID)
+		{
+			const Object *obj = TheGameLogic->findObjectByID(s_pendingCamera.obj);
+			if (obj == nullptr)
+				return; // gone by now: wait for the next order
+			pos = *obj->getPosition();
+		}
+		TheTacticalView->lookAt(&pos);
+		s_lastCameraFrame = frame;
 	}
 
 	// The player index to filter on is only known once the game has loaded. Keeps this client's
@@ -366,6 +435,8 @@ namespace
 		s_commands.swap(own);
 		s_nextCommand = 0;
 		s_commandsOwn = (UnsignedInt)s_commands.size();
+		for (i = 0; i < s_commands.size(); ++i)
+			addCameraTarget(s_commands[i]);
 
 		for (i = 0; i < s_recordedCRCs.size(); ++i)
 		{
@@ -375,8 +446,8 @@ namespace
 		std::vector<RecordedCRC>().swap(s_recordedCRCs);
 
 		s_resolved = TRUE;
-		PERF_LOG("[PERF] resolved player index %d for slot %d: %u commands, %u recorded CRCs", (int)s_playerIndex, (int)s_slot,
-			s_commandsOwn, (unsigned)s_ownCRCs.size());
+		PERF_LOG("[PERF] resolved player index %d for slot %d: %u commands, %u recorded CRCs, %u camera targets", (int)s_playerIndex, (int)s_slot,
+			s_commandsOwn, (unsigned)s_ownCRCs.size(), (unsigned)s_cameraTargets.size());
 		return TRUE;
 	}
 
@@ -606,6 +677,9 @@ void PerfReplay::start()
 	game->startGame(0);
 
 	TheWritableGlobalData->m_pendingFile = game->getMap();
+	// The intro sets this and MainMenuInit clears it; there is no main menu here, and W3DDisplay::draw
+	// renders nothing while it is set.
+	TheWritableGlobalData->m_breakTheMovie = FALSE;
 
 	s_active = TRUE;
 
@@ -650,6 +724,9 @@ void PerfReplay::noteLocalCRC(UnsignedInt crc)
 {
 	if (!s_active)
 		return;
+	// The frame 0 CRC never goes out (the network is PREGAME until frame 1), so it is not in the recording.
+	if (TheGameLogic == nullptr || TheGameLogic->getFrame() == 0)
+		return;
 	ensureResolved();
 
 	const UnsignedInt k = s_localCRCs++;
@@ -681,6 +758,9 @@ void PerfReplay::onLogicFrame(UnsignedInt frame)
 	if (TheNetwork != nullptr && TheNetwork->sawCRCMismatch())
 		s_liveDesync = TRUE; // latched: the network clears its flag once everyone agrees again
 
+	if (s_resolved)
+		followCamera(frame);
+
 	if (s_leavePending)
 	{
 		// The last frame's orders have executed and been recorded: leave as the Quit button does.
@@ -707,8 +787,11 @@ void PerfReplay::noteGameEnded()
 	if (TheNetwork != nullptr && TheNetwork->sawCRCMismatch())
 		s_liveDesync = TRUE;
 
-	// Left before the last frame, for any reason.
-	writeResult(verdictFor(FALSE), TheGameLogic ? TheGameLogic->getFrame() : 0u);
+	// Left before the last frame. The game's own end (the end-of-game timer after a victory) also lands
+	// here: the recording's last frame is the recorder's leave, stamped run-ahead frames after it happened.
+	// Every own order sent and every own recorded CRC compared means the whole recording was played.
+	const Bool coveredRecording = s_resolved && s_commandsSent == s_commandsOwn && s_crcChecked == s_ownCRCs.size();
+	writeResult(verdictFor(coveredRecording), TheGameLogic ? TheGameLogic->getFrame() : 0u);
 	s_leavePending = FALSE;
 
 	freeCommands();

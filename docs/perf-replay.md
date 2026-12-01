@@ -84,6 +84,17 @@ In perf mode every locally generated network range message except `MSG_LOGIC_CRC
 `Network::GetCommandsFromCommandList`, and the sites that block input during resume catchup
 (`RecorderClass::isLocalInputBlocked`) block it. Camera movement and the in-game menu stay usable.
 
+## Camera
+
+A multiplayer recording holds no camera (`MSG_SET_REPLAY_CAMERA` is only recorded in single player
+and skirmish), and perf mode blocks input, so without help every client would draw its start view
+for the whole match. Instead the camera follows this client's own recorded orders: when the player
+is resolved, each own order with a location argument (or else an object argument) becomes a camera
+target on its recorded frame. On each logic frame the newest target so far is looked at, at most once
+per 60 logic frames; an object target uses the object's position on that frame and is skipped if
+the object is gone. Everything is keyed to logic frames and logic state, so every run and every
+build draws the same views, and the view is client side only (no effect on CRCs).
+
 ## CRC checks
 
 * Live desync: the clients exchange live CRCs as in any network match; the existing mismatch
@@ -91,7 +102,8 @@ In perf mode every locally generated network range message except `MSG_LOGIC_CRC
 * Divergence from the recording: `PerfReplay::noteLocalCRC` compares the k-th local CRC with the
   k-th recorded CRC of this client's player (by order, not by frame). The first difference sets
   `crcDivergedAt` and logs `[PERF] diverged from recording at crc #k frame <f> ...`; the match
-  keeps running. Running past the recorded list stops the comparing.
+  keeps running. Running past the recorded list stops the comparing. The frame 0 CRC is skipped:
+  the network is still PREGAME on frame 0, so no client ever sends it and it is not in a recording.
 
 ## End of run and result
 
@@ -99,6 +111,11 @@ When the logic frame reaches the replay's last frame, or the match ends earlier 
 the client writes the result once and leaves the match as the Quit button does, so peers see a
 clean leave. The leave is issued on the frame after the last one, so the last frame's orders are
 executed and recorded. When the game data is cleared the client sets the engine to quit.
+
+A match that ends by itself first, such as the end-of-game timer after a victory, still counts as
+complete when every own recorded order was sent and every own recorded CRC was compared. The
+recording's last frame is the recorder's own leave, stamped run-ahead frames after it happened, so
+a match that ends the way the original did stops a few frames short of it.
 
 One stdout line `[PERF RESULT] verdict=<v> slot=<n> frames=<played>/<expected> ...`, and with
 `-perfResult` one JSON line:
@@ -111,10 +128,10 @@ One stdout line `[PERF RESULT] verdict=<v> slot=<n> frames=<played>/<expected> .
 
 | Verdict | Meaning | Exit code |
 | --- | --- | --- |
-| `OK` | Reached the last frame, no live desync, no divergence | 0 |
+| `OK` | Reached the last frame (or played every recorded order and CRC), no live desync, no divergence | 0 |
 | `DESYNC` | A live CRC mismatch between perf clients was seen | 1 |
 | `DIVERGED` | No live desync, but the CRCs differ from the recording | 1 |
-| `INCOMPLETE` | The match ended before the last frame | 1 |
+| `INCOMPLETE` | The match ended before the last frame with recorded orders or CRCs left | 1 |
 | `REFUSED` | See Refusals | 2 |
 
 ## Uploads
