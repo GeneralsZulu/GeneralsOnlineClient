@@ -132,9 +132,15 @@
 !else
     !error "launcher not found: ${LAUNCHER_SOURCE}"
 !endif
+; The data archive is not shipped: ZuluGOLauncher.exe downloads it into
+; %LOCALAPPDATA%\ZuluGO (see resolveDataBig in launcher/ZuluLauncher.cpp).
+; /DBUNDLE_BIG ships it in ${SUBDIR} anyway, for lab and local installers
+; whose archive is not published; the launcher prefers that copy.
+!ifdef BUNDLE_BIG
 !if /FileExists "${PAYLOAD_DIR}\${BIGNAME}"
 !else
     !error "payload is missing ${BIGNAME}: ${PAYLOAD_DIR}"
+!endif
 !endif
 !if /FileExists "${PAYLOAD_DIR}\cacert.pem"
 !else
@@ -695,7 +701,12 @@ Section "${APPNAME}" SecMain
     Pop $R1
 
     File "${PAYLOAD_DIR}\*.dll"
+!ifdef BUNDLE_BIG
     File "${PAYLOAD_DIR}\${BIGNAME}"
+!else
+    ; The copy an older release installed would win over the download.
+    Delete "$INSTDIR\${SUBDIR}\${BIGNAME}"
+!endif
     File "${PAYLOAD_DIR}\cacert.pem"
     File "${PAYLOAD_DIR}\dxwrapper_go.ini"
     SetOutPath "$INSTDIR\${SUBDIR}\dxvk"
@@ -931,6 +942,10 @@ Delete $INSTDIR by hand if you are sure it is the ${APPNAME} folder."
     Delete "$DESKTOP\${APPNAME}.lnk"
     Delete "$DESKTOP\${APPNAME} (legacy timing).lnk"
     RMDir /r "$SMPROGRAMS\${APPNAME}"
+
+    ; The data archive the launcher downloaded. Ours, though it is outside
+    ; $INSTDIR; only the account running the uninstall has its copy removed.
+    RMDir /r "$LOCALAPPDATA\ZuluGO"
 
     DeleteRegKey HKLM "${UNINSTREGKEY}"
 

@@ -1423,6 +1423,29 @@ Int parseMod(char *args[], Int num)
 		if (!TheLocalFileSystem->doesFileExist(modPath.str()))
 		{
 			DEBUG_LOG(("Mod does not exist."));
+#if defined(GENERALS_ONLINE)
+			// The installer no longer ships the data archive and removes the one older releases
+			// installed, but the launcher that ran the update (2.3.0 and older) still starts us
+			// with that path. The launcher next to us downloads the archive, so hand off to it
+			// (no arguments: forwarding this -mod would bring us straight back) and quit.
+			if (modPath.endsWithNoCase(".modbig"))
+			{
+				Char exePath[MAX_PATH + 1] = {};
+				::GetModuleFileNameA(NULL, exePath, MAX_PATH);
+				Char *slash = strrchr(exePath, '\\');
+				if (slash && (slash - exePath) + sizeof("ZuluGOLauncher.exe") < sizeof(exePath))
+				{
+					strcpy(slash + 1, "ZuluGOLauncher.exe");
+					Char workDir[MAX_PATH + 1] = {};
+					::GetCurrentDirectoryA(MAX_PATH + 1u, workDir);
+					if (::GetFileAttributesA(exePath) != INVALID_FILE_ATTRIBUTES &&
+						(INT_PTR)::ShellExecuteA(NULL, "open", exePath, NULL, workDir, SW_SHOWNORMAL) > 32)
+					{
+						::ExitProcess(0);
+					}
+				}
+			}
+#endif
 			return 2; // no such file/dir.
 		}
 
