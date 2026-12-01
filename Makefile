@@ -110,6 +110,24 @@ TMP_EXE      := $(TMP_DIR)/$(EXE_NAME)
 TMP_EXE_LOG  := $(TMP_DIR)/$(EXE_LOG_NAME)
 TMP_LAUNCHER := $(TMP_DIR)/$(LAUNCHER_NAME)
 
+# HD art and the renderer DLLs (DXVK, ReShade, dxwrapper) are too big for git, and GitHub refuses
+# LFS uploads to a fork, so they come from one tarball in the bucket named by assets.lock
+# ("sha256 name"), checked and unpacked over the tree. To change them: tar the files, upload the
+# tarball to build-assets/ with a public read grant, and put its sha256 and name in the lock.
+BUILD_ASSETS_NAME  := $(word 2,$(shell cat assets.lock))
+BUILD_ASSETS_STAMP := build/build-assets/$(BUILD_ASSETS_NAME).done
+
+.PHONY: build-assets
+build-assets: $(BUILD_ASSETS_STAMP)
+
+$(BUILD_ASSETS_STAMP): assets.lock
+	@mkdir -p $(@D)
+	curl -fL --retry 3 -o $(@D)/$(BUILD_ASSETS_NAME) https://storage.googleapis.com/$(GCS_BUCKET)/build-assets/$(BUILD_ASSETS_NAME)
+	cd $(@D) && sha256sum -c $(CURDIR)/assets.lock
+	tar -xzf $(@D)/$(BUILD_ASSETS_NAME)
+	rm $(@D)/$(BUILD_ASSETS_NAME)
+	@touch $@
+
 # Spaces escaped for make: the HD art has names like "housecolor khan.dds".
 ASSET_FILES := $(shell find $(ASSETS_DIR) -type f 2>/dev/null | sed 's/ /\\ /g')
 
@@ -158,7 +176,7 @@ zulu-launcher: $(TMP_LAUNCHER)
 # archive once per file, which took ~12 minutes once the community patch INI
 # tree (2000+ files) moved into assets/ (and its expanded command line
 # overflowed ARG_MAX).
-$(TMP_BIG): $(ASSET_FILES) | $(TMP_DIR)
+$(TMP_BIG): $(ASSET_FILES) $(BUILD_ASSETS_STAMP) | $(TMP_DIR)
 	@rm -f $@
 	@python3 scripts/pack_big.py $(ASSETS_DIR) $@
 
@@ -680,7 +698,7 @@ zulugo-installer: $(GO_INSTALLER_OUT)
 # loaded with -mod, and the engine will not accept a mod archive whose
 # extension is .big while a .big of the same name may already be mounted --
 # hence .modbig.
-$(GO_TMP_BIG): $(ASSET_FILES) | $(GO_TMP_DIR)
+$(GO_TMP_BIG): $(ASSET_FILES) $(BUILD_ASSETS_STAMP) | $(GO_TMP_DIR)
 	@rm -f $@
 	@python3 scripts/pack_big.py $(ASSETS_DIR) $@
 
