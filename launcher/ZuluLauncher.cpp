@@ -38,6 +38,9 @@
 #ifndef INVALID_FILE_ATTRIBUTES
 #define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
 #endif
+#ifndef INVALID_FILE_SIZE
+#define INVALID_FILE_SIZE ((DWORD)0xFFFFFFFF)
+#endif
 
 // VC6's wincrypt.h hides the legacy CryptoAPI types behind a _WIN32_WINNT
 // guard that isn't tripped in this build, so we forward-declare just the
@@ -287,15 +290,38 @@ static char *httpGet(const char *url, DWORD *outSize) {
     return buf;
 }
 
+// VC6's wininet.h predates it.
+#ifndef INTERNET_OPTION_HTTP_DECODING
+#define INTERNET_OPTION_HTTP_DECODING 65
+#endif
+
+// Pump this thread's messages so a status window repaints during a long download.
+static void pumpMessages() {
+    MSG m;
+    while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&m);
+        DispatchMessageA(&m);
+    }
+}
+
 // Streams url -> filePath. Deletes the file on any failure so we don't
 // leave a half-written .exe in %TEMP%.
-static bool httpDownloadToFile(const char *url, const char *filePath) {
+// gzip asks the server to compress (WinINet decodes it, so the file gets the
+// plain bytes). With a status window, shows "<got> of <total> MB" in it.
+static bool httpDownloadToFile(const char *url, const char *filePath, bool gzip = false,
+                               HWND status = NULL, unsigned __int64 total = 0) {
     HINTERNET hI = InternetOpenA(kUserAgent,
         INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hI) return false;
     applyTimeouts(hI, 30000);
 
-    HINTERNET hU = InternetOpenUrlA(hI, url, NULL, 0, urlFlags(url), 0);
+    const char *headers = NULL;
+    if (gzip) {
+        BOOL decode = TRUE;
+        InternetSetOptionA(hI, INTERNET_OPTION_HTTP_DECODING, &decode, sizeof(decode));
+        headers = "Accept-Encoding: gzip\r\n";
+    }
+    HINTERNET hU = InternetOpenUrlA(hI, url, headers, headers ? (DWORD)-1L : 0, urlFlags(url), 0);
     if (!hU) { InternetCloseHandle(hI); return false; }
 
     HANDLE hF = CreateFileA(filePath, GENERIC_WRITE, 0, NULL,
@@ -306,6 +332,8 @@ static bool httpDownloadToFile(const char *url, const char *filePath) {
     }
 
     char chunk[16 * 1024];
+    unsigned __int64 done = 0;
+    unsigned __int64 shownMB = (unsigned __int64)-1;
     for (;;) {
         DWORD got = 0;
         if (!InternetReadFile(hU, chunk, sizeof(chunk), &got)) {
@@ -319,6 +347,16 @@ static bool httpDownloadToFile(const char *url, const char *filePath) {
             CloseHandle(hF); DeleteFileA(filePath);
             InternetCloseHandle(hU); InternetCloseHandle(hI);
             return false;
+        }
+        done += got;
+        if (status && done / (1024 * 1024) != shownMB) {
+            shownMB = done / (1024 * 1024);
+            char text[160];
+            _snprintf(text, sizeof(text) - 1, "Downloading %s game data\n%u of %u MB",
+                kAppName, (unsigned)shownMB, (unsigned)(total / (1024 * 1024)));
+            text[sizeof(text) - 1] = 0;
+            SetWindowTextA(status, text);
+            pumpMessages();
         }
     }
     CloseHandle(hF);
@@ -343,14 +381,233 @@ static void getInstallDir(char *out, DWORD outSize) {
 // directory, so a relative "Zulu.modbig" is looked for in the wrong place
 // and silently mounts nothing. The install path routinely has spaces in it,
 // hence the quotes.
-static void getProductModArg(char *out, DWORD outSize) {
-    if (kModBigName[0] == 0) {
-        out[0] = 0;
-        return;
+// ---------------------------------------------------------------------------
+// The data archive, downloaded on its own (Zulu GO)
+//
+// The installer does not carry the archive (713 MB with the HD art). The
+// manifest names it with big_url, big_sha256 and big_size, and the launcher
+// keeps it in %LOCALAPPDATA%\ZuluGO (never synced to OneDrive, and writable
+// without admin) as <stem>-<first 12 hex of its sha256><ext>, e.g.
+// Zulu-9515ecc9d165.modbig. The name carries the hash: when the file for the
+// published hash is there with the published size, nothing is downloaded.
+// The full hash is checked once, after a download, before the file gets its
+// name.
+// shortcut: a file damaged after download is not caught at launch; deleting it forces a fresh download.
+//
+// A kModBigName file in the install folder wins over all of this. The
+// installer deletes the one older releases put there; labs and local
+// installers built with GO_BUNDLE_BIG=1 put one there on purpose.
+// ---------------------------------------------------------------------------
+
+static char g_dataBig[MAX_PATH] = "";   // the archive this run mounts; "" = not resolved
+
+static bool fileExists(const char *path) {
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static bool getFileSize64(const char *path, unsigned __int64 &out) {
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD high = 0;
+    DWORD low = GetFileSize(h, &high);
+    CloseHandle(h);
+    if (low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR) return false;
+    out = ((unsigned __int64)high << 32) | low;
+    return true;
+}
+
+// %LOCALAPPDATA%\ZuluGO, created if missing. Only the Zulu GO launcher gets
+// here (Zulu's kModBigName is empty), hence the fixed folder name.
+static bool getDataBigDir(char *out, DWORD outSize) {
+    char base[MAX_PATH];
+    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
+    if (n == 0 || n >= sizeof(base)) return false;
+    _snprintf(out, outSize - 1, "%s\\ZuluGO", base);
+    out[outSize - 1] = 0;
+    CreateDirectoryA(out, NULL);
+    return fileExists(out);
+}
+
+// kModBigName split at its last dot: "Zulu" and ".modbig".
+static void splitBigName(char *stem, DWORD stemSize, const char **ext) {
+    strncpy(stem, kModBigName, stemSize);
+    stem[stemSize - 1] = 0;
+    char *dot = strrchr(stem, '.');
+    *ext = strrchr(kModBigName, '.');
+    if (!*ext) *ext = "";
+    if (dot) *dot = 0;
+}
+
+// The newest downloaded archive in dir, for when the manifest cannot be used.
+static bool findLocalBig(const char *dir, char *out, DWORD outSize) {
+    char stem[MAX_PATH];
+    const char *ext;
+    splitBigName(stem, sizeof(stem), &ext);
+    char pattern[MAX_PATH];
+    _snprintf(pattern, sizeof(pattern) - 1, "%s\\%s-*%s", dir, stem, ext);
+    pattern[sizeof(pattern) - 1] = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME best = {0, 0};
+    bool found = false;
+    do {
+        if (CompareFileTime(&fd.ftLastWriteTime, &best) > 0) {
+            best = fd.ftLastWriteTime;
+            _snprintf(out, outSize - 1, "%s\\%s", dir, fd.cFileName);
+            out[outSize - 1] = 0;
+            found = true;
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return found;
+}
+
+// Delete every downloaded archive in dir except keep. Best effort: one a
+// running game holds stays until the next time.
+static void deleteOtherBigs(const char *dir, const char *keep) {
+    char stem[MAX_PATH];
+    const char *ext;
+    splitBigName(stem, sizeof(stem), &ext);
+    char pattern[MAX_PATH];
+    _snprintf(pattern, sizeof(pattern) - 1, "%s\\%s-*", dir, stem);
+    pattern[sizeof(pattern) - 1] = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        char path[MAX_PATH];
+        _snprintf(path, sizeof(path) - 1, "%s\\%s", dir, fd.cFileName);
+        path[sizeof(path) - 1] = 0;
+        if (_stricmp(path, keep) != 0) DeleteFileA(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+
+// A small always-on-top box that says what is downloading, centered on screen.
+static HWND createStatusWindow() {
+    const int w = 420, h = 90;
+    HWND wnd = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, "STATIC", kAppName,
+        WS_POPUP | WS_BORDER | WS_VISIBLE | SS_CENTER,
+        (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2,
+        w, h, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (wnd) {
+        SendMessageA(wnd, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        pumpMessages();
     }
+    return wnd;
+}
+
+// Download url into dir as finalPath, checking its size and sha256 first.
+static bool downloadBig(const char *dir, const char *url, const char *sha,
+                        unsigned __int64 size, const char *finalPath) {
+    char part[MAX_PATH];
+    _snprintf(part, sizeof(part) - 1, "%s.part", finalPath);
+    part[sizeof(part) - 1] = 0;
+
+    HWND status = createStatusWindow();
+    HCURSOR oldCursor = SetCursor(LoadCursorA(NULL, IDC_WAIT));
+    bool ok = httpDownloadToFile(url, part, true, status, size);
+    if (ok && status) {
+        char text[160];
+        _snprintf(text, sizeof(text) - 1, "Checking %s game data", kAppName);
+        text[sizeof(text) - 1] = 0;
+        SetWindowTextA(status, text);
+        pumpMessages();
+    }
+    unsigned __int64 got = 0;
+    char gotSha[80]; gotSha[0] = 0;
+    ok = ok && getFileSize64(part, got) && got == size &&
+         computeFileSha256Hex(part, gotSha, sizeof(gotSha)) && _stricmp(gotSha, sha) == 0;
+    if (ok) ok = MoveFileExA(part, finalPath, MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!ok) DeleteFileA(part);
+    else deleteOtherBigs(dir, finalPath);
+    SetCursor(oldCursor);
+    if (status) DestroyWindow(status);
+    return ok;
+}
+
+// Decide which archive this run mounts, downloading the published one when it
+// is missing. bigUrl/bigSha/bigSize come from the manifest (empty when there
+// was none); useManifest is false when the manifest is for a client this
+// install does not have (the update was declined or failed). Sets g_dataBig;
+// false means there is nothing to mount and the player has been told.
+static bool resolveDataBig(const char *bigUrl, const char *bigSha, const char *bigSize,
+                           bool useManifest) {
     char installDir[MAX_PATH];
     getInstallDir(installDir, sizeof(installDir));
-    _snprintf(out, outSize - 1, "-mod \"%s\\%s\"", installDir, kModBigName);
+    _snprintf(g_dataBig, sizeof(g_dataBig) - 1, "%s\\%s", installDir, kModBigName);
+    g_dataBig[sizeof(g_dataBig) - 1] = 0;
+    if (fileExists(g_dataBig)) return true;
+    g_dataBig[0] = 0;
+
+    char dir[MAX_PATH];
+    if (!getDataBigDir(dir, sizeof(dir))) {
+        MessageBoxA(NULL, "Could not find or create the local app data folder for the game data.",
+            kAppName, MB_OK | MB_ICONERROR);
+        return false;
+    }
+
+    const unsigned __int64 size = (unsigned __int64)_atoi64(bigSize);
+    const bool haveBig = useManifest && strlen(bigSha) == 64 && size > 0 &&
+        strncmp(bigUrl, kAllowedURLPrefix, strlen(kAllowedURLPrefix)) == 0;
+    bool downloadFailed = false;
+    if (haveBig) {
+        char stem[MAX_PATH];
+        const char *ext;
+        splitBigName(stem, sizeof(stem), &ext);
+        char target[MAX_PATH];
+        _snprintf(target, sizeof(target) - 1, "%s\\%s-%.12s%s", dir, stem, bigSha, ext);
+        target[sizeof(target) - 1] = 0;
+        unsigned __int64 have = 0;
+        if ((getFileSize64(target, have) && have == size) ||
+            downloadBig(dir, bigUrl, bigSha, size, target)) {
+            strncpy(g_dataBig, target, sizeof(g_dataBig));
+            g_dataBig[sizeof(g_dataBig) - 1] = 0;
+            return true;
+        }
+        downloadFailed = true;
+    }
+
+    if (findLocalBig(dir, g_dataBig, sizeof(g_dataBig))) {
+        if (downloadFailed) {
+            MessageBoxA(NULL,
+                "The game data for this version could not be downloaded, so the game will "
+                "start with the data from an earlier download. Online play may refuse it "
+                "until the download works.",
+                kAppName, MB_OK | MB_ICONWARNING);
+        }
+        return true;
+    }
+    MessageBoxA(NULL,
+        downloadFailed
+            ? "The game data could not be downloaded. Check your internet connection and start the game again."
+            : "The game data has not been downloaded yet. Start the game while connected to the internet to download it.",
+        kAppName, MB_OK | MB_ICONERROR);
+    return false;
+}
+
+// "-mod <archive>" for this product, or "" for one that needs none. Uses the
+// archive resolveDataBig picked, else the install folder's or the newest
+// downloaded one without going online (Replay Theater).
+static void getProductModArg(char *out, DWORD outSize) {
+    out[0] = 0;
+    if (kModBigName[0] == 0) return;
+    char big[MAX_PATH];
+    big[0] = 0;
+    if (g_dataBig[0] != 0) {
+        strncpy(big, g_dataBig, sizeof(big));
+    } else {
+        char installDir[MAX_PATH];
+        getInstallDir(installDir, sizeof(installDir));
+        _snprintf(big, sizeof(big) - 1, "%s\\%s", installDir, kModBigName);
+        char dir[MAX_PATH];
+        if (!fileExists(big) && getDataBigDir(dir, sizeof(dir)))
+            findLocalBig(dir, big, sizeof(big));
+    }
+    big[sizeof(big) - 1] = 0;
+    _snprintf(out, outSize - 1, "-mod \"%s\"", big);
     out[outSize - 1] = 0;
 }
 
@@ -878,25 +1135,6 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         if (lastSlash) *lastSlash = 0;
     }
 
-    // Arguments the game is started with: this product's -mod first (empty
-    // for Zulu, which passes none), then whatever we were given ourselves,
-    // verbatim. Ours leads deliberately -- parseMod() overwrites m_modBIG
-    // each time it runs, so the LAST -mod on the line wins and a caller who
-    // passes one of their own still overrides the product default.
-    const char *launchArgs = fwdArgs;
-    char productModArg[MAX_PATH + 32];
-    char gameArgs[4096];
-    getProductModArg(productModArg, sizeof(productModArg));
-    if (productModArg[0] != 0) {
-        if (fwdArgs && *fwdArgs) {
-            _snprintf(gameArgs, sizeof(gameArgs) - 1, "%s %s", productModArg, fwdArgs);
-        } else {
-            _snprintf(gameArgs, sizeof(gameArgs) - 1, "%s", productModArg);
-        }
-        gameArgs[sizeof(gameArgs) - 1] = 0;
-        launchArgs = gameArgs;
-    }
-
     // Sweep the previous launcher an update moved aside. The installer renames
     // the running exe out of the way so the new one can be written (see
     // Zulu.nsi), and cannot delete it while that process still holds it -- by
@@ -960,8 +1198,17 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     char latestInstallerSha[80]; latestInstallerSha[0] = 0;
     bool haveLatestInstallerSha = false;
 
+    // The data archive this release mounts (see resolveDataBig). big_size is a
+    // string so the same scanner reads it.
+    char bigUrl[2048]; bigUrl[0] = 0;
+    char bigSha[80]; bigSha[0] = 0;
+    char bigSize[32]; bigSize[0] = 0;
+
     char *json = httpGet(manifestUrl, NULL);
     if (json) {
+        jsonGetString(json, "big_url", bigUrl, sizeof(bigUrl));
+        jsonGetString(json, "big_sha256", bigSha, sizeof(bigSha));
+        jsonGetString(json, "big_size", bigSize, sizeof(bigSize));
         if (jsonGetString(json, "version", latestVersion, sizeof(latestVersion)) &&
             jsonGetString(json, "url", latestUrl, sizeof(latestUrl))) {
             haveLatest = parseSemVer(latestVersion, latest);
@@ -1025,6 +1272,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         MessageBoxA(NULL, msg, kAppName, MB_OK | MB_ICONINFORMATION);
     }
 
+    bool updateInstalled = false;
     if (needUpdate) {
         char msg[512];
         if (devBuild) {
@@ -1141,6 +1389,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
                     CloseHandle(sei.hProcess);
 
                     if (exitCode == 0) {
+                        updateInstalled = true;
                         // Install succeeded. Fall through to
                         // launchGame below; the path to the game exe
                         // is unchanged across the in-place upgrade so
@@ -1172,6 +1421,32 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             }
             // Fall through and launch the existing installed version.
         }
+    }
+
+    // The manifest's archive belongs to the published client, so it is only
+    // fetched when that client is the one installed.
+    if (kModBigName[0] != 0 &&
+        !resolveDataBig(bigUrl, bigSha, bigSize, !needUpdate || updateInstalled)) {
+        return 1;
+    }
+
+    // Arguments the game is started with: this product's -mod first (empty
+    // for Zulu, which passes none), then whatever we were given ourselves,
+    // verbatim. Ours leads deliberately -- parseMod() overwrites m_modBIG
+    // each time it runs, so the LAST -mod on the line wins and a caller who
+    // passes one of their own still overrides the product default.
+    const char *launchArgs = fwdArgs;
+    char productModArg[MAX_PATH + 32];
+    char gameArgs[4096];
+    getProductModArg(productModArg, sizeof(productModArg));
+    if (productModArg[0] != 0) {
+        if (fwdArgs && *fwdArgs) {
+            _snprintf(gameArgs, sizeof(gameArgs) - 1, "%s %s", productModArg, fwdArgs);
+        } else {
+            _snprintf(gameArgs, sizeof(gameArgs) - 1, "%s", productModArg);
+        }
+        gameArgs[sizeof(gameArgs) - 1] = 0;
+        launchArgs = gameArgs;
     }
 
     if (!launchGame(gameExe, launchArgs)) {

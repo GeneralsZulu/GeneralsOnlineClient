@@ -516,6 +516,13 @@ GO_PAYLOAD_DEV       := $(GO_TMP_DIR)/payload-dev
 GO_PAYLOAD_STAMP     := $(GO_TMP_DIR)/.payload-staged
 GO_PAYLOAD_STAMP_DEV := $(GO_TMP_DIR)/.payload-dev-staged
 GO_TMP_BIG           := $(GO_TMP_DIR)/$(GO_BIG_NAME)
+# The installers do not carry Zulu.modbig: the launcher downloads it from the
+# manifest's big_url (scripts/zulugo/publish-big.sh). GO_BUNDLE_BIG=1 puts it
+# in the installer anyway, for lab and local installers whose archive is not
+# published; the publishing targets refuse it.
+GO_BUNDLE_BIG        ?=
+GO_NSIS_BIG           = $(if $(GO_BUNDLE_BIG),-DBUNDLE_BIG)
+GO_PUBLISH_BIG       := scripts/zulugo/publish-big.sh
 
 # Payload files that are not build output. Vendored under scripts/zulugo/ so
 # a release does not depend on a hand-assembled directory; point them
@@ -742,7 +749,7 @@ define go_stage_payload
 	@# DLL check above, and before the VC runtime, which Microsoft signs.
 	$(SIGN) "$(1)"/*.dll
 	$(GO_VCREDIST) "$(1)"
-	cp "$(GO_TMP_BIG)" "$(1)/$(GO_BIG_NAME)"
+	$(if $(GO_BUNDLE_BIG),cp "$(GO_TMP_BIG)" "$(1)/$(GO_BIG_NAME)")
 	cp "$(GO_CACERT)" "$(1)/cacert.pem"
 	cp "$(GO_README)" "$(1)/README.txt"
 	$(SIGN) "$(1)/$(GO_EXE_NAME)" "$(1)/$(GO_LAUNCHER_NAME)"
@@ -788,7 +795,7 @@ $(GO_INSTALLER_OUT): $(GO_PAYLOAD_STAMP) $(GO_NSI)
 		-DLAUNCHER_SOURCE="$(abspath $(GO_PAYLOAD))/$(GO_LAUNCHER_NAME)" \
 		-DOUTFILE="$(abspath $(GO_INSTALLER_OUT))" \
 		-DAPPVERSION="$(GO_APPVERSION)" \
-		-DBIGNAME="$(GO_BIG_NAME)" \
+		-DBIGNAME="$(GO_BIG_NAME)" $(GO_NSIS_BIG) \
 		-DSIGN_CMD="$(SIGN)" \
 		$(GO_NSI)
 	@sha256sum "$(GO_PAYLOAD)/$(GO_EXE_NAME)" | cut -d' ' -f1 > "$(GO_EXE_SHA_FILE)"
@@ -813,6 +820,7 @@ clean-zulugo-installer:
 # harmlessly if the bucket uses uniform bucket-level access, in which case
 # allUsers needs Storage Object Viewer at the bucket level.
 zulugo-installer-release: $(GO_INSTALLER_OUT) | $(GO_TMP_DIR)
+	@test -z "$(GO_BUNDLE_BIG)" || { echo "ERROR: GO_BUNDLE_BIG is for local installers; a published one must not carry the archive."; exit 1; }
 	@test -n "$(GO_APPVERSION)" || { \
 		echo "ERROR: could not parse APPVERSION from $(GO_NSI)"; exit 1; }
 	@# Checked before anything is uploaded: the manifest cannot be written
@@ -837,17 +845,20 @@ zulugo-installer-release: $(GO_INSTALLER_OUT) | $(GO_TMP_DIR)
 	@# installed one, which is how a build republished without a version bump
 	@# still reaches people -- and it has to, because the service gates online
 	@# play on a CRC of that exe, so being "the right version" is not enough.
-	@SIZE=$$(stat -c%s "$(GO_INSTALLER_OUT)"); \
+	@set -e; BIG=$$(GCLOUD="$(GCLOUD)" $(GO_PUBLISH_BIG) "$(GO_TMP_BIG)" "$(GCS_BUCKET)"); \
+	SIZE=$$(stat -c%s "$(GO_INSTALLER_OUT)"); \
 	SHA=$$(sha256sum "$(GO_INSTALLER_OUT)" | cut -d' ' -f1); \
 	EXESHA=$$(cat "$(GO_EXE_SHA_FILE)"); \
-	printf '%s\n' \
+	{ printf '%s\n' \
 	    '{' \
 	    '  "version": "$(GO_APPVERSION)",' \
-	    '  "url": "$(GO_PUBLIC_URL)",' \
+	    '  "url": "$(GO_PUBLIC_URL)",'; \
+	  printf '%s\n' "$$BIG"; \
+	  printf '%s\n' \
 	    "  \"size\": $$SIZE," \
 	    "  \"sha256\": \"$$SHA\"," \
 	    "  \"exe_sha256\": \"$$EXESHA\"" \
-	    '}' > "$(GO_LATEST_JSON)"
+	    '}'; } > "$(GO_LATEST_JSON)"
 	$(GCLOUD) storage cp "$(GO_LATEST_JSON)" "$(GO_LATEST_GCS_URI)"
 	@$(GCLOUD) storage objects update "$(GO_LATEST_GCS_URI)" \
 		--content-type=application/json \
@@ -871,6 +882,7 @@ zulugo-installer-release: $(GO_INSTALLER_OUT) | $(GO_TMP_DIR)
 # `make zulugo-installer` does not see a fresh ZuluGO_Setup.exe on disk and
 # skip the build.
 zulugo-installer-dev: $(GO_PAYLOAD_STAMP_DEV) $(GO_NSI) | $(GO_TMP_DIR)
+	@test -z "$(GO_BUNDLE_BIG)" || { echo "ERROR: GO_BUNDLE_BIG is for local installers; a published one must not carry the archive."; exit 1; }
 	@test -n "$(GO_APPVERSION)" || { \
 		echo "ERROR: could not parse APPVERSION from $(GO_NSI)"; exit 1; }
 	$(NSIS) -V3 -WX \
@@ -878,7 +890,7 @@ zulugo-installer-dev: $(GO_PAYLOAD_STAMP_DEV) $(GO_NSI) | $(GO_TMP_DIR)
 		-DLAUNCHER_SOURCE="$(abspath $(GO_PAYLOAD_DEV))/$(GO_LAUNCHER_NAME)" \
 		-DOUTFILE="$(abspath $(GO_INSTALLER_OUT_DEV))" \
 		-DAPPVERSION="$(GO_APPVERSION)" \
-		-DBIGNAME="$(GO_BIG_NAME)" \
+		-DBIGNAME="$(GO_BIG_NAME)" $(GO_NSIS_BIG) \
 		-DSIGN_CMD="$(SIGN)" \
 		$(GO_NSI)
 	@# The dev update gate compares the game exe on disk against the game exe
@@ -897,17 +909,20 @@ zulugo-installer-dev: $(GO_PAYLOAD_STAMP_DEV) $(GO_NSI) | $(GO_TMP_DIR)
 	@# client inside it, which is what the launcher's dev gate compares against
 	@# the installed ZuluGO.exe. Comparing against "sha256" instead is what made
 	@# every dev launch on the Zulu side think an update was waiting.
-	@SIZE=$$(stat -c%s "$(GO_INSTALLER_OUT_DEV)"); \
+	@set -e; BIG=$$(GCLOUD="$(GCLOUD)" $(GO_PUBLISH_BIG) "$(GO_TMP_BIG)" "$(GCS_BUCKET)"); \
+	SIZE=$$(stat -c%s "$(GO_INSTALLER_OUT_DEV)"); \
 	SHA=$$(sha256sum "$(GO_INSTALLER_OUT_DEV)" | cut -d' ' -f1); \
 	EXESHA=$$(cat "$(GO_DEV_EXE_SHA_FILE)"); \
-	printf '%s\n' \
+	{ printf '%s\n' \
 	    '{' \
 	    '  "version": "$(GO_APPVERSION)",' \
-	    '  "url": "$(GO_DEV_PUBLIC_URL)",' \
+	    '  "url": "$(GO_DEV_PUBLIC_URL)",'; \
+	  printf '%s\n' "$$BIG"; \
+	  printf '%s\n' \
 	    "  \"size\": $$SIZE," \
 	    "  \"sha256\": \"$$SHA\"," \
 	    "  \"exe_sha256\": \"$$EXESHA\"" \
-	    '}' > "$(GO_LATEST_DEV_JSON)"
+	    '}'; } > "$(GO_LATEST_DEV_JSON)"
 	$(GCLOUD) storage cp "$(GO_LATEST_DEV_JSON)" "$(GO_LATEST_DEV_GCS_URI)"
 	@$(GCLOUD) storage objects update "$(GO_LATEST_DEV_GCS_URI)" \
 		--content-type=application/json \

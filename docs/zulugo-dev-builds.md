@@ -59,8 +59,12 @@ original), put the `.buildsig` next to it, and start it from the Zero Hour
 folder:
 
 ```
-ZuluGO\ZuluGO.exe -mod "C:\full\path\to\ZuluGO\Zulu.modbig"
+ZuluGO\ZuluGO.exe -mod "C:\full\path\to\Zulu.modbig"
 ```
+
+After 2.3.0 the installer does not ship the archive; the launcher downloads
+it to `%LOCALAPPDATA%\ZuluGO\Zulu-<hash>.modbig`, so point `-mod` there (or
+at your own `build/installer-go-tmp/Zulu.modbig` if you changed assets).
 
 Start the exe directly, not ZuluGOLauncher: the launcher sees an exe it did
 not install and offers to replace it. After the version check you get a
