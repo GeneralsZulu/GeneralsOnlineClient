@@ -84,6 +84,17 @@ In perf mode every locally generated network range message except `MSG_LOGIC_CRC
 `Network::GetCommandsFromCommandList`, and the sites that block input during resume catchup
 (`RecorderClass::isLocalInputBlocked`) block it. Camera movement and the in-game menu stay usable.
 
+## Camera
+
+A multiplayer recording holds no camera (`MSG_SET_REPLAY_CAMERA` is only recorded in single player
+and skirmish), and perf mode blocks input, so without help every client would draw its start view
+for the whole match. Instead the camera follows this client's own recorded orders: when the player
+is resolved, each own order with a location argument (or else an object argument) becomes a camera
+target on its recorded frame. On each logic frame the newest target so far is looked at, at most once
+per 60 logic frames; an object target uses the object's position on that frame and is skipped if
+the object is gone. Everything is keyed to logic frames and logic state, so every run and every
+build draws the same views, and the view is client side only (no effect on CRCs).
+
 ## CRC checks
 
 * Live desync: the clients exchange live CRCs as in any network match; the existing mismatch
