@@ -606,6 +606,9 @@ void PerfReplay::start()
 	game->startGame(0);
 
 	TheWritableGlobalData->m_pendingFile = game->getMap();
+	// The intro sets this and MainMenuInit clears it; there is no main menu here, and W3DDisplay::draw
+	// renders nothing while it is set.
+	TheWritableGlobalData->m_breakTheMovie = FALSE;
 
 	s_active = TRUE;
 
@@ -649,6 +652,9 @@ void PerfReplay::sendCommandsForFrame(Int frame, ConnectionManager *conMgr)
 void PerfReplay::noteLocalCRC(UnsignedInt crc)
 {
 	if (!s_active)
+		return;
+	// The frame 0 CRC never goes out (the network is PREGAME until frame 1), so it is not in the recording.
+	if (TheGameLogic == nullptr || TheGameLogic->getFrame() == 0)
 		return;
 	ensureResolved();
 
@@ -707,8 +713,11 @@ void PerfReplay::noteGameEnded()
 	if (TheNetwork != nullptr && TheNetwork->sawCRCMismatch())
 		s_liveDesync = TRUE;
 
-	// Left before the last frame, for any reason.
-	writeResult(verdictFor(FALSE), TheGameLogic ? TheGameLogic->getFrame() : 0u);
+	// Left before the last frame. The game's own end (the end-of-game timer after a victory) also lands
+	// here: the recording's last frame is the recorder's leave, stamped run-ahead frames after it happened.
+	// Every own order sent and every own recorded CRC compared means the whole recording was played.
+	const Bool coveredRecording = s_resolved && s_commandsSent == s_commandsOwn && s_crcChecked == s_ownCRCs.size();
+	writeResult(verdictFor(coveredRecording), TheGameLogic ? TheGameLogic->getFrame() : 0u);
 	s_leavePending = FALSE;
 
 	freeCommands();

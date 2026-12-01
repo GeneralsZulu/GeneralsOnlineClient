@@ -2553,8 +2553,9 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 	// Resume-from-replay catchup blocks every command the
 	// same way disabled input does (camera scrolling lives in LookAtTranslator and
 	// stays available); the options menu stays reachable so a stuck catchup can be left.
+	// A new game message is never a player order: a perf replay blocks input from its start and sends one.
 	const Bool resumeBlocked = TheRecorder && TheRecorder->isLocalInputBlocked();
-	if (t != GameMessage::MSG_META_OPTIONS && t != GameMessage::MSG_CLEAR_GAME_DATA &&
+	if (t != GameMessage::MSG_META_OPTIONS && t != GameMessage::MSG_CLEAR_GAME_DATA && t != GameMessage::MSG_NEW_GAME &&
 			(!TheInGameUI->getInputEnabled() || resumeBlocked) && !isSystemMessage(msg))
 	{
 		return DESTROY_MESSAGE;
