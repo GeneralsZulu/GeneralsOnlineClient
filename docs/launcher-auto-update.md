@@ -109,7 +109,9 @@ folder itself:
 | `INSTALL_TO_PARENT` | `0` — `/D=` is our own dir | `1` — `/D=` is our parent |
 
 `MOD_BIG_NAME` makes the launcher prepend
-`-mod "<launcher dir>\Zulu.modbig"` to whatever argv it was handed.
+`-mod "<archive>"` to whatever argv it was handed, where the archive is
+the downloaded one described in the next section, or
+`<launcher dir>\Zulu.modbig` when that file exists.
 It has to be absolute: `parseMod()` prefixes any `-mod` without a drive
 letter or leading separator with the *user data* directory, so a
 relative name is looked for under `Documents\...\Zero Hour Data` and
@@ -128,6 +130,58 @@ the theater reports "the replay data map is missing" instead of
 guessing. Its `@default` branch does follow the product config, using
 the absolute `-mod` rather than the bare `Zulu.big` that only works
 when the archive sits next to the game.
+
+## Zulu GO downloads its data archive separately
+
+The installer does not carry `Zulu.modbig` (713 MB with the HD art,
+327 MB gzip encoded). `make zulugo-installer-release` and
+`make zulugo-installer-dev` run `scripts/zulugo/publish-big.sh`, which
+uploads it once per content as `data/Zulu-<first 12 hex of sha256>.modbig`
+(gzip encoded, public read, skipped when that object already exists)
+and adds three fields to the manifest:
+
+```
+"big_url": "https://storage.googleapis.com/zulu-installer/data/Zulu-36ea00529573.modbig",
+"big_sha256": "36ea0052...",
+"big_size": "712548950",
+```
+
+`big_size` is a string so the launcher's string scanner reads it.
+
+Before starting the game the launcher (`resolveDataBig`) picks the
+archive, in this order:
+
+1. `Zulu.modbig` next to the launcher, if present. The installer deletes
+   the one older releases installed; installers built with
+   `GO_BUNDLE_BIG=1` (for labs and local builds whose archive is not
+   published) put one there on purpose.
+2. The manifest's archive, as `%LOCALAPPDATA%\ZuluGO\Zulu-<sha12>.modbig`.
+   When that file exists with `big_size` bytes, nothing is downloaded.
+   Otherwise it is downloaded (asking for gzip; WinINet decodes it) with
+   a small progress box, its size and full sha256 are checked, it is
+   renamed into place and older `Zulu-*` files are deleted. The manifest
+   is only followed when its client is the installed one: a declined or
+   failed exe update keeps the archive that matches the old exe.
+3. Offline, or when the download fails: the newest `Zulu-*.modbig` in that
+   folder, with a warning in the failure case. With none, the launcher
+   says the data has to be downloaded and does not start the game.
+
+`%LOCALAPPDATA%` rather than the install folder because the launcher
+runs unelevated and the install folder can be under Program Files, and
+rather than Documents because OneDrive syncs that.
+
+The full hash is only checked after a download; at launch the hashed
+file name plus the size stand in for it, so a file damaged later is not
+caught. Deleting it forces a fresh download.
+
+**Upgrading from 2.3.0 or older.** The old launcher runs the new
+installer, which deletes `ZuluGO\Zulu.modbig`, and then starts the game
+with `-mod "<that path>"`. `parseMod` (`CommandLine.cpp`) sees a
+`.modbig` that does not exist and starts `ZuluGOLauncher.exe` from its
+own folder, with no arguments, and exits; the new launcher downloads the
+archive and starts the game.
+
+The uninstaller removes `%LOCALAPPDATA%\ZuluGO` for the account running it.
 
 ## Zulu GO updates itself, and only itself
 
