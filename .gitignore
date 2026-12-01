@@ -69,3 +69,12 @@ __pycache__/
 compile_commands.json
 installer/Zulu_Setup.exe
 installer/Zulu_Setup_Dev.exe
+
+# From the build-assets tarball (make build-assets), not git.
+/assets/Art/W3D/
+/assets/Art/Terrain/
+/assets/Art/Textures/*.dds
+/assets/Art/Textures/zhca_*.tga
+/installer/d3d9/dxwrapper_go.dll
+/installer/dxvk/*.dll
+/installer/reshade/ReShade32.dll

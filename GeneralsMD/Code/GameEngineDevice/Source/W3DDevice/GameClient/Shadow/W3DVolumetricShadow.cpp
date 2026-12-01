@@ -36,6 +36,8 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <assert.h>
+#include <algorithm>
+#include <vector>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "WWLib/always.h"
@@ -625,6 +627,14 @@ private:
 
 #define MAX_SHADOW_VOLUME_VERTS 16384
 
+/// For a shadow proxy sub-object ("CONTAINER.~MESH"), the stock mesh name it stands in for; otherwise null.
+static const char* shadowProxyName(const char* name)
+{
+	const char* dot = strchr(name, '.');
+	const char* mesh = dot ? dot + 1 : name;
+	return mesh[0] == '~' ? mesh + 1 : nullptr;
+}
+
 Int W3DShadowGeometry::initFromHLOD(RenderObjClass* robj)
 {
 	HLodClass* hlod = (HLodClass*)robj;
@@ -639,14 +649,46 @@ Int W3DShadowGeometry::initFromHLOD(RenderObjClass* robj)
 
 	m_numTotalsVerts = 0;
 
-	for (i = 0; i < hlod->Get_Lod_Model_Count(top); i++)
+	// HD models carry hidden copies of the stock meshes named "~" + stock mesh name. Their remodeled meshes have
+	// T-junction seams the neighbor search sees as open edges, so when proxies exist only the proxies cast shadows,
+	// each using its visible counterpart's sub-object for transform and hide state.
+	Int count = hlod->Get_Lod_Model_Count(top);
+	Bool hasProxy = FALSE;
+	for (i = 0; i < count; i++)
+		if (hlod->Peek_Lod_Model(top, i) && shadowProxyName(hlod->Peek_Lod_Model(top, i)->Get_Name()))
+			hasProxy = TRUE;
+
+	for (i = 0; i < count; i++)
 	{
 		if (hlod->Peek_Lod_Model(top, i) && hlod->Peek_Lod_Model(top, i)->Class_ID() == RenderObjClass::CLASSID_MESH)
 		{
+			const char* proxy = shadowProxyName(hlod->Peek_Lod_Model(top, i)->Get_Name());
+			if (hasProxy && proxy == nullptr)
+				continue;
+
 			DEBUG_ASSERTCRASH(m_meshCount < MAX_SHADOW_CASTER_MESHES, ("Too many shadow sub-meshes"));
 
 			geomMesh->m_mesh = (MeshClass*)hlod->Peek_Lod_Model(top, i);
 			geomMesh->m_meshRobjIndex = i;
+			if (proxy)
+			{
+				// shortcut: matches the counterpart by name prefix and bone, since a 15 char stock name loses its last char to the "~".
+				const Int bone = hlod->Get_Sub_Object_Bone_Index(top, i);
+				for (k = 0; k < count; k++)
+				{
+					RenderObjClass* other = hlod->Peek_Lod_Model(top, k);
+					if (k == i || other == nullptr || shadowProxyName(other->Get_Name()) || hlod->Get_Sub_Object_Bone_Index(top, k) != bone)
+						continue;
+					const char* dot = strchr(other->Get_Name(), '.');
+					if (strncmp(dot ? dot + 1 : other->Get_Name(), proxy, strlen(proxy)) == 0)
+					{
+						geomMesh->m_meshRobjIndex = k;
+						break;
+					}
+				}
+				if (geomMesh->m_meshRobjIndex == i)
+					continue;	// no visible counterpart: the proxy itself is hidden, so it would never cast
+			}
 
 			//			if (!geomMesh->m_mesh->Peek_Model()->Get_Flag(MeshGeometryClass::CAST_SHADOW))
 			//				continue; // CNC3 (gth) Only cast shadows from meshes with the shadow flag ENABLED!
@@ -970,6 +1012,40 @@ void W3DShadowGeometryMesh::buildPolygonNeighbors()
 
 	}
 
+	//
+	// Only polygons that share a vertex can match below, so test just those (in the same ascending
+	// order the full scan used, so the result is identical). The full scan was O(n^2): about 1 s the
+	// first time a 12k-triangle HD building cast a shadow.
+	//
+	Int maxVert = -1;
+	for (i = 0; i < m_numPolyNeighbors; i++)
+	{
+		Short p[3];
+		GetPolygonIndex(i, p);
+		for (j = 0; j < 3; j++)
+			maxVert = std::max(maxVert, (Int)(UnsignedShort)p[j]);	// indices are 16-bit: read them unsigned
+	}
+	std::vector<Int> vertStart(maxVert + 2, 0);	// polygons using each vertex, as one flat list
+	for (i = 0; i < m_numPolyNeighbors; i++)
+	{
+		Short p[3];
+		GetPolygonIndex(i, p);
+		for (j = 0; j < 3; j++)
+			++vertStart[(UnsignedShort)p[j] + 1];
+	}
+	for (i = 0; i <= maxVert; i++)
+		vertStart[i + 1] += vertStart[i];
+	std::vector<Int> vertPolys(vertStart[maxVert + 1]);
+	std::vector<Int> fill(vertStart.begin(), vertStart.end() - 1);
+	for (i = 0; i < m_numPolyNeighbors; i++)
+	{
+		Short p[3];
+		GetPolygonIndex(i, p);
+		for (j = 0; j < 3; j++)
+			vertPolys[fill[(UnsignedShort)p[j]]++] = i;
+	}
+	std::vector<Int> candidates;
+
 	// assign polygon data for each of our polygons
 	for (i = 0; i < m_numPolyNeighbors; i++)
 	{
@@ -980,9 +1056,20 @@ void W3DShadowGeometryMesh::buildPolygonNeighbors()
 		GetPolygonIndex(i, poly);
 		const Vector3& vNorm = GetPolygonNormal(i);
 
-		// find the neighbors of this polygon
-		for (j = 0; j < m_numPolyNeighbors; j++)
+		candidates.clear();
+		Int c;
+		for (c = 0; c < 3; c++)
 		{
+			const Int v = (UnsignedShort)poly[c];
+			candidates.insert(candidates.end(), vertPolys.begin() + vertStart[v], vertPolys.begin() + vertStart[v + 1]);
+		}
+		std::sort(candidates.begin(), candidates.end());
+		candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+
+		// find the neighbors of this polygon
+		for (c = 0; c < (Int)candidates.size(); c++)
+		{
+			j = candidates[c];
 			Int a, b;
 			Int index1, index2;
 			Int index1Pos[2]; //positions of shared edge vertices in triangle list. (0,1 or 2)

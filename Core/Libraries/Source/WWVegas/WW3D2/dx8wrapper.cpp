@@ -182,6 +182,73 @@ static DynamicVectorClass<RenderDeviceDescClass>	_RenderDeviceDescriptionTable;
 
 typedef IDirect3D8* (WINAPI* Direct3DCreate8Type) (UINT SDKVersion);
 Direct3DCreate8Type	Direct3DCreate8Ptr = nullptr;
+
+#if defined(GENERALS_ONLINE)
+// DXVK abort()s when no GPU offers Vulkan 1.3, so ask the Vulkan loader before loading it.
+// Minimal declarations instead of the Vulkan headers; apiVersion is the first field of VkPhysicalDeviceProperties.
+// Also requires the device extensions DXVK 3.1.1 refuses to run without (dxvk_device_info.cpp, required=true); Intel's
+// 7th to 10th gen driver offers Vulkan 1.3 but not VK_KHR_load_store_op_none.
+// shortcut: checks extensions and the API version only, not the required core feature bits; probe in a child process if that bites.
+// loaderVersion gets the loader's own version (e.g. 1.3.280), 0 if unknown.
+static bool HasVulkan13Gpu(unsigned int &loaderVersion)
+{
+	loaderVersion = 0;
+	HMODULE vk = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (vk == nullptr) return false;
+	typedef int (__stdcall *EnumInstanceVersionFn)(unsigned int *);
+	EnumInstanceVersionFn enumVersion = (EnumInstanceVersionFn)GetProcAddress(vk, "vkEnumerateInstanceVersion");
+	if (enumVersion) enumVersion(&loaderVersion);
+	typedef int (__stdcall *CreateInstanceFn)(const void *, const void *, void **);
+	typedef int (__stdcall *EnumDevicesFn)(void *, unsigned int *, void **);
+	typedef void (__stdcall *GetPropsFn)(void *, void *);
+	typedef int (__stdcall *EnumDevExtFn)(void *, const char *, unsigned int *, void *);
+	typedef void (__stdcall *DestroyInstanceFn)(void *, const void *);
+	CreateInstanceFn createInstance = (CreateInstanceFn)GetProcAddress(vk, "vkCreateInstance");
+	EnumDevicesFn enumDevices = (EnumDevicesFn)GetProcAddress(vk, "vkEnumeratePhysicalDevices");
+	GetPropsFn getProps = (GetPropsFn)GetProcAddress(vk, "vkGetPhysicalDeviceProperties");
+	EnumDevExtFn enumExt = (EnumDevExtFn)GetProcAddress(vk, "vkEnumerateDeviceExtensionProperties");
+	DestroyInstanceFn destroyInstance = (DestroyInstanceFn)GetProcAddress(vk, "vkDestroyInstance");
+	const unsigned int VK13 = (1u << 22) | (3u << 12);
+	bool found = false;
+	if (createInstance && enumDevices && getProps && destroyInstance && enumExt) {
+		struct { unsigned int sType; const void *pNext; const char *appName; unsigned int appVersion; const char *engineName; unsigned int engineVersion; unsigned int apiVersion; }
+			app = { 0, nullptr, "ZuluGO", 0, "WW3D", 0, VK13 };
+		struct { unsigned int sType; const void *pNext; unsigned int flags; const void *app; unsigned int layers; const char *const *layerNames; unsigned int exts; const char *const *extNames; }
+			info = { 1, nullptr, 0, &app, 0, nullptr, 0, nullptr };
+		void *instance = nullptr;
+		if (createInstance(&info, nullptr, &instance) == 0 && instance) {
+			void *devices[16];
+			unsigned int count = 16;
+			if (enumDevices(instance, &count, devices) >= 0) {
+				for (unsigned int d = 0; d < count && !found; ++d) {
+					unsigned int props[512] = {}; // VkPhysicalDeviceProperties is under 1 KB
+					getProps(devices[d], props);
+					if (props[0] < VK13) continue;
+					static const char *const need[] = { "VK_EXT_depth_clip_enable", "VK_KHR_load_store_op_none", "VK_KHR_maintenance5", "VK_KHR_maintenance6" };
+					unsigned int n = 0;
+					if (enumExt(devices[d], nullptr, &n, nullptr) != 0 || n == 0) continue;
+					char *ext = (char *)malloc(n * 260u); // VkExtensionProperties: char[256] name + uint32 specVersion
+					if (ext == nullptr) continue;
+					bool ok = enumExt(devices[d], nullptr, &n, ext) >= 0;
+					bool robust = false;
+					unsigned int have = 0;
+					for (unsigned int e = 0; ok && e < n; ++e) {
+						const char *name = ext + e * 260u;
+						if (strcmp(name, "VK_EXT_robustness2") == 0 || strcmp(name, "VK_KHR_robustness2") == 0) robust = true;
+						for (unsigned int q = 0; q < sizeof(need) / sizeof(need[0]); ++q)
+							if (strcmp(name, need[q]) == 0) have |= 1u << q;
+					}
+					free(ext);
+					found = ok && robust && have == (1u << (sizeof(need) / sizeof(need[0]))) - 1;
+				}
+			}
+			destroyInstance(instance, nullptr);
+		}
+	}
+	FreeLibrary(vk);
+	return found;
+}
+#endif
 HINSTANCE D3D8Lib = nullptr;
 
 DX8_CleanupHook* DX8Wrapper::m_pCleanupHook = nullptr;
@@ -294,8 +361,54 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
 
 	if (!lite) {
 #if defined(GENERALS_ONLINE)
-        LoadLibrary("dxwrapper_go.dll");
-        D3D8Lib = LoadLibraryEx("D3D8.DLL", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); // dont load the local hooked d3d8
+        // DXVK (D3D8 on Vulkan) if dxvk\d3d8.dll sits next to the exe; its d3d9.dll and dxvk.conf live there too.
+        char dxvkDir[MAX_PATH];
+        DWORD n = GetModuleFileNameA(nullptr, dxvkDir, MAX_PATH);
+        while (n > 0 && dxvkDir[n - 1] != '\\') --n;
+        dxvkDir[n] = '\0';
+        strlcat(dxvkDir, "dxvk\\", MAX_PATH);
+        char dxvkPath[MAX_PATH];
+        strlcpy(dxvkPath, dxvkDir, MAX_PATH);
+        strlcat(dxvkPath, "d3d8.dll", MAX_PATH);
+        D3D8Lib = nullptr;
+        if (n > 0 && GetFileAttributesA(dxvkPath) != INVALID_FILE_ATTRIBUTES) {
+            char conf[MAX_PATH];
+            strlcpy(conf, dxvkDir, MAX_PATH);
+            strlcat(conf, "dxvk.conf", MAX_PATH);
+            if (!GetEnvironmentVariableA("DXVK_CONFIG_FILE", nullptr, 0))
+                SetEnvironmentVariableA("DXVK_CONFIG_FILE", conf);
+            unsigned int loaderVersion;
+            if (HasVulkan13Gpu(loaderVersion)) {
+                // Post-processing (SMAA, sharpening): ReShade's Vulkan layer from reshade\ next to the exe, if present.
+                // Set after the probe so the probe instance stays plain. No network or input hooks: config is in ReShade.ini.
+                char reshadeDir[MAX_PATH];
+                strlcpy(reshadeDir, dxvkDir, MAX_PATH);
+                reshadeDir[strlen(reshadeDir) - 5] = '\0'; // drop "dxvk\"
+                strlcat(reshadeDir, "reshade", MAX_PATH);
+                char reshadeJson[MAX_PATH];
+                strlcpy(reshadeJson, reshadeDir, MAX_PATH);
+                strlcat(reshadeJson, "\\ReShade32.json", MAX_PATH);
+                // ReShade 6.8 crashes in vkCreateInstance on loader 1.3.280 (NVIDIA 560); 1.4.321 works.
+                const unsigned int VK14 = (1u << 22) | (4u << 12);
+                if (loaderVersion < VK14)
+                    WWDEBUG_SAY(("ReShade skipped: Vulkan loader %u.%u.%u is older than 1.4", loaderVersion >> 22, (loaderVersion >> 12) & 0x3ff, loaderVersion & 0xfff));
+                else if (GetFileAttributesA(reshadeJson) != INVALID_FILE_ATTRIBUTES) {
+                    SetEnvironmentVariableA("VK_ADD_LAYER_PATH", reshadeDir);
+                    SetEnvironmentVariableA("VK_LAYER_PATH", reshadeDir); // loaders older than VK_ADD_LAYER_PATH
+                    SetEnvironmentVariableA("VK_INSTANCE_LAYERS", "VK_LAYER_reshade");
+                    SetEnvironmentVariableA("RESHADE_BASE_PATH_OVERRIDE", reshadeDir);
+                    SetEnvironmentVariableA("RESHADE_DISABLE_NETWORK_HOOK", "1");
+                    SetEnvironmentVariableA("RESHADE_DISABLE_INPUT_HOOK", "1");
+                    WWDEBUG_SAY(("ReShade layer enabled: %s", reshadeDir));
+                }
+                D3D8Lib = LoadLibraryExA(dxvkPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            }
+            WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "skipped (no Vulkan 1.3 GPU or load failed)", dxvkPath));
+        }
+        if (D3D8Lib == nullptr) {
+            LoadLibrary("dxwrapper_go.dll");
+            D3D8Lib = LoadLibraryEx("D3D8.DLL", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); // dont load the local hooked d3d8
+        }
 #else
         D3D8Lib = LoadLibrary("D3D8.DLL");
 #endif

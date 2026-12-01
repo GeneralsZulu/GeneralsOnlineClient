@@ -697,6 +697,12 @@ Section "${APPNAME}" SecMain
     File "${PAYLOAD_DIR}\*.dll"
     File "${PAYLOAD_DIR}\${BIGNAME}"
     File "${PAYLOAD_DIR}\cacert.pem"
+    File "${PAYLOAD_DIR}\dxwrapper_go.ini"
+    SetOutPath "$INSTDIR\${SUBDIR}\dxvk"
+    File "${PAYLOAD_DIR}\dxvk\*.*"
+    SetOutPath "$INSTDIR\${SUBDIR}\reshade"
+    File /r "${PAYLOAD_DIR}\reshade\*.*"
+    SetOutPath "$INSTDIR\${SUBDIR}"
     File "${PAYLOAD_DIR}\README.txt"
     ; The build signature the online service checks. Never leave an old one
     ; behind: it belongs to the exe it was made for.

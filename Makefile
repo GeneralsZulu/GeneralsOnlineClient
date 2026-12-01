@@ -110,7 +110,26 @@ TMP_EXE      := $(TMP_DIR)/$(EXE_NAME)
 TMP_EXE_LOG  := $(TMP_DIR)/$(EXE_LOG_NAME)
 TMP_LAUNCHER := $(TMP_DIR)/$(LAUNCHER_NAME)
 
-ASSET_FILES := $(shell find $(ASSETS_DIR) -type f 2>/dev/null)
+# HD art and the renderer DLLs (DXVK, ReShade, dxwrapper) are too big for git, and GitHub refuses
+# LFS uploads to a fork, so they come from one tarball in the bucket named by assets.lock
+# ("sha256 name"), checked and unpacked over the tree. To change them: tar the files, upload the
+# tarball to build-assets/ with a public read grant, and put its sha256 and name in the lock.
+BUILD_ASSETS_NAME  := $(word 2,$(shell cat assets.lock))
+BUILD_ASSETS_STAMP := build/build-assets/$(BUILD_ASSETS_NAME).done
+
+.PHONY: build-assets
+build-assets: $(BUILD_ASSETS_STAMP)
+
+$(BUILD_ASSETS_STAMP): assets.lock
+	@mkdir -p $(@D)
+	curl -fL --retry 3 -o $(@D)/$(BUILD_ASSETS_NAME) https://storage.googleapis.com/$(GCS_BUCKET)/build-assets/$(BUILD_ASSETS_NAME)
+	cd $(@D) && sha256sum -c $(CURDIR)/assets.lock
+	tar -xzf $(@D)/$(BUILD_ASSETS_NAME)
+	rm $(@D)/$(BUILD_ASSETS_NAME)
+	@touch $@
+
+# Spaces escaped for make: the HD art has names like "housecolor khan.dds".
+ASSET_FILES := $(shell find $(ASSETS_DIR) -type f 2>/dev/null | sed 's/ /\\ /g')
 
 # Empty-archive seed bytes for `big add` to work against. The Go BIGF library
 # refuses to open a missing or zero-byte file, so we hand-roll a 16-byte
@@ -157,7 +176,7 @@ zulu-launcher: $(TMP_LAUNCHER)
 # archive once per file, which took ~12 minutes once the community patch INI
 # tree (2000+ files) moved into assets/ (and its expanded command line
 # overflowed ARG_MAX).
-$(TMP_BIG): $(ASSET_FILES) | $(TMP_DIR)
+$(TMP_BIG): $(ASSET_FILES) $(BUILD_ASSETS_STAMP) | $(TMP_DIR)
 	@rm -f $@
 	@python3 scripts/pack_big.py $(ASSETS_DIR) $@
 
@@ -679,7 +698,7 @@ zulugo-installer: $(GO_INSTALLER_OUT)
 # loaded with -mod, and the engine will not accept a mod archive whose
 # extension is .big while a .big of the same name may already be mounted --
 # hence .modbig.
-$(GO_TMP_BIG): $(ASSET_FILES) | $(GO_TMP_DIR)
+$(GO_TMP_BIG): $(ASSET_FILES) $(BUILD_ASSETS_STAMP) | $(GO_TMP_DIR)
 	@rm -f $@
 	@python3 scripts/pack_big.py $(ASSETS_DIR) $@
 
@@ -711,6 +730,13 @@ define go_stage_payload
 		[ -e "$$built" ] || { echo "ERROR: $$built missing -- did the build run?"; exit 1; }; \
 		cmp -s "$$built" "$$staged" || { echo "ERROR: $$staged is not the DLL this build produced ($$built); that is how 2.1.0/2.1.1 shipped a stale copy"; exit 1; }; \
 	done
+	@# D3D9 shim (dxwrapper as dxwrapper_go.dll, which the client loads if present) and its config.
+	cp installer/d3d9/dxwrapper_go.dll installer/d3d9/dxwrapper_go.ini "$(1)/"
+	@# DXVK (Vulkan); the client prefers dxvk\d3d8.dll over the shim when present.
+	mkdir -p "$(1)/dxvk" && cp installer/dxvk/* "$(1)/dxvk/"
+	$(SIGN) "$(1)"/dxvk/*.dll
+	@# ReShade Vulkan layer (SMAA + CAS), enabled by the client only on the DXVK path. Signed upstream.
+	cp -r installer/reshade "$(1)/reshade"
 	@# Windows Smart App Control blocks an unsigned DLL with no reputation
 	@# (libssl-3.dll, 11/13), so sign our builds of them. After the stale
 	@# DLL check above, and before the VC runtime, which Microsoft signs.

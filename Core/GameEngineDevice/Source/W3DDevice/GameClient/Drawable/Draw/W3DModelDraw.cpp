@@ -2299,7 +2299,9 @@ static void doHideShowBoneSubObjs(Bool state, Int numSubObjects, Int boneIdx, Re
 		if (is_child)
 		{
 			RenderObjClass* childObject = fullObject->Get_Sub_Object(i);
-			childObject->Set_Hidden(state);
+			const char* dot = strchr(childObject->Get_Name(), '.');
+			if ((dot ? dot[1] : childObject->Get_Name()[0]) != '~')	// "~" meshes are hidden shadow proxies (W3DVolumetricShadow.cpp); never show them
+				childObject->Set_Hidden(state);
 			childObject->Release_Ref();
 		}
 	}

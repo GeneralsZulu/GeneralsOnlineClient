@@ -434,7 +434,7 @@ public:
 void W3DTreeBuffer::updateTexture()
 {
 
-	const Int MAX_TEX_WIDTH = 2048;
+	const Int MAX_TEX_WIDTH = 4096; // fits MAX_TILES tiles of TILE_PIXEL_EXTENT
 
 	Int i, j;
 	Int maxHeight = 0;
