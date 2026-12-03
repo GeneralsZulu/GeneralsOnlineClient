@@ -1207,6 +1207,8 @@ PathfindCellInfo *PathfindCellInfo::getACellInfo(PathfindCell *cell,const ICoord
 		info->m_pathParent = nullptr;
 		info->m_costSoFar = 0;
 		info->m_totalCost = 0;
+		info->m_openHeapIndex = -1;
+		info->m_openSeq = 0;
 		info->m_open = 0;
 		info->m_closed = 0;
 		info->m_obstacleID = INVALID_ID;
@@ -1231,16 +1233,6 @@ void PathfindCellInfo::releaseACellInfo(PathfindCellInfo *theInfo)
 	theInfo->m_pathParent = s_firstFree;
 	s_firstFree = theInfo;
 	s_firstFree->m_isFree = true;
-}
-
-//-----------------------------------------------------------------------------------
-
-Bool PathfindCellList::canReverseSort(PathfindCell& currentCell) const
-{
-	if (m_head && m_tail)
-		return m_head->getTotalCostDifference(currentCell) > m_tail->getTotalCostDifference(currentCell);
-
-	return false;
 }
 
 //-----------------------------------------------------------------------------------
@@ -1346,18 +1338,6 @@ inline void PathfindCell::setBlockedByAlly(Bool blocked)
 #else
 	m_blockedByAlly = (blocked != 0);
 #endif
-}
-
-/**
- * Determine absolute total path cost difference between two cells.
- * Returns UINT_MAX if used with an uninitialised cell, so will be sorted as maximally dissimilar.
- */
-inline UnsignedInt PathfindCell::getTotalCostDifference(PathfindCell& other) const
-{
-	if (m_info && other.m_info)
-		return abs((Int)m_info->m_totalCost - (Int)other.m_info->m_totalCost);
-
-	return UINT_MAX;
 }
 
 /**
@@ -1756,100 +1736,8 @@ void PathfindCell::forwardInsertionSortRetailCompatible(PathfindCellList& list)
 }
 #endif
 
-// Forward insertion sort, returns early if the list is being initialized or we are prepending the list
-void PathfindCell::forwardInsertionSort(PathfindCellList& list)
-{
-	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
-	DEBUG_ASSERTCRASH(m_info->m_closed == FALSE && m_info->m_open == FALSE, ("Serious error - Invalid flags. jba"));
-
-	// mark the new cell as being on the open list
-	m_info->m_open = true;
-	m_info->m_closed = false;
-
-	if (list.m_head == nullptr) {
-		m_info->m_prevOpen = nullptr;
-		m_info->m_nextOpen = nullptr;
-		list.m_head = this;
-		list.m_tail = this;
-		return;
-	}
-
-	// If the node needs inserting before the current list head
-	if (m_info->m_totalCost < list.m_head->m_info->m_totalCost) {
-		m_info->m_prevOpen = nullptr;
-		list.m_head->m_info->m_prevOpen = this->m_info;
-		m_info->m_nextOpen = list.m_head->m_info;
-		list.m_head = this;
-		return;
-	}
-
-	// Traverse the list to find correct position
-	PathfindCell* current = list.m_head;
-	while (current->m_info->m_nextOpen && current->m_info->m_nextOpen->m_totalCost <= m_info->m_totalCost) {
-		current = current->getNextOpen();
-	}
-
-	// Insert the new node in the correct position
-	m_info->m_nextOpen = current->m_info->m_nextOpen;
-	if (current->m_info->m_nextOpen != nullptr) {
-		current->m_info->m_nextOpen->m_prevOpen = this->m_info;
-	}
-	else {
-		list.m_tail = this;
-	}
-
-	current->m_info->m_nextOpen = this->m_info;
-	m_info->m_prevOpen = current->m_info;
-}
-
-// Reverse insertion sort, returns early if the list is being initialized or we are appending the list
-void PathfindCell::reverseInsertionSort(PathfindCellList& list)
-{
-	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
-	DEBUG_ASSERTCRASH(m_info->m_closed == FALSE && m_info->m_open == FALSE, ("Serious error - Invalid flags. jba"));
-
-	// mark the new cell as being on the open list
-	m_info->m_open = true;
-	m_info->m_closed = false;
-
-	if (list.m_tail == nullptr) {
-		m_info->m_prevOpen = nullptr;
-		m_info->m_nextOpen = nullptr;
-		list.m_tail = this;
-		list.m_head = this;
-		return;
-	}
-
-	// If the node needs inserting after the current list tail
-	if (m_info->m_totalCost >= list.m_tail->m_info->m_totalCost) {
-		m_info->m_prevOpen = list.m_tail->m_info;
-		list.m_tail->m_info->m_nextOpen = this->m_info;
-		m_info->m_nextOpen = nullptr;
-		list.m_tail = this;
-		return;
-	}
-
-	// Traverse the list to find correct position
-	PathfindCell* current = list.m_tail;
-	while (current->m_info->m_prevOpen && current->m_info->m_prevOpen->m_totalCost > m_info->m_totalCost) {
-		current = current->getPrevOpen();
-	}
-
-	// Insert the new node in the correct position
-	m_info->m_prevOpen = current->m_info->m_prevOpen;
-	if (current->m_info->m_prevOpen != nullptr) {
-		current->m_info->m_prevOpen->m_nextOpen = this->m_info;
-	}
-	else {
-		list.m_head = this;
-	}
-
-	current->m_info->m_prevOpen = this->m_info;
-	m_info->m_nextOpen = current->m_info;
-}
-
 /// put self on "open" list in ascending cost order, return new list
-void PathfindCell::putOnSortedOpenList( PathfindCellList &list )
+void PathfindCell::putOnSortedOpenList( PathfindOpenList &list )
 {
 #if RETAIL_COMPATIBLE_PATHFINDING
 	if (!s_useFixedPathfinding) {
@@ -1858,32 +1746,22 @@ void PathfindCell::putOnSortedOpenList( PathfindCellList &list )
 	}
 #endif
 
-	// TheSuperHackers @performance Mauller 20/03/2026 Implement reverse insertion sorting.
-	// Long and complex paths often append PathfindCell's, with high total path costs, to the open list.
-	// Appending and reverse traversal allow faster insertion of these cells, reducing pathfinding overhead by 50 - 66%.
-	if (list.canReverseSort(*this)) {
-		reverseInsertionSort(list);
-	}
-	else {
-		forwardInsertionSort(list);
-	}
+	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
+	DEBUG_ASSERTCRASH(m_info->m_closed == FALSE && m_info->m_open == FALSE, ("Serious error - Invalid flags. jba"));
+
+	// mark the new cell as being on the open list
+	m_info->m_open = true;
+	m_info->m_closed = false;
+	// Cannot fail: the heap holds as many cells as there are cell infos, and every open cell has one.
+	list.push(this);
 }
 
 /// remove self from "open" list
-void PathfindCell::removeFromOpenList( PathfindCellList &list )
+void PathfindCell::removeFromOpenList( PathfindOpenList &list )
 {
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
 	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-	if (m_info->m_nextOpen)
-		m_info->m_nextOpen->m_prevOpen = m_info->m_prevOpen;
-	else {
-		list.m_tail = getPrevOpen();
-	}
-
-	if (m_info->m_prevOpen)
-		m_info->m_prevOpen->m_nextOpen = m_info->m_nextOpen;
-	else
-		list.m_head = getNextOpen();
+	list.remove(this);
 
 	m_info->m_open = false;
 	m_info->m_nextOpen = nullptr;
@@ -1892,15 +1770,14 @@ void PathfindCell::removeFromOpenList( PathfindCellList &list )
 }
 
 /// remove all cells from "open" list
-Int PathfindCell::releaseOpenList( PathfindCellList &list )
+Int PathfindCell::releaseOpenList( PathfindOpenList &list )
 {
 	Int count = 0;
-	while (list.m_head) {
+	// Release in pop order, as the sorted list did, so the cell info free list ends up the same.
+	while (!list.empty()) {
 		count++;
-		DEBUG_ASSERTCRASH(list.m_head->m_info, ("Has to have info."));
-		DEBUG_ASSERTCRASH(list.m_head->m_info->m_closed==FALSE && list.m_head->m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-		PathfindCell *cur = list.m_head;
-		PathfindCellInfo *curInfo = list.m_head->m_info;
+		PathfindCell *cur = list.getHead();
+		PathfindCellInfo *curInfo = cur->m_info;
 
 #if RETAIL_COMPATIBLE_PATHFINDING
 		// TheSuperHackers @info This is only here to catch a crash point in the retail compatible pathfinding
@@ -1913,17 +1790,15 @@ Int PathfindCell::releaseOpenList( PathfindCellList &list )
 		}
 #endif
 
-		if (curInfo->m_nextOpen) {
-			list.m_head = curInfo->m_nextOpen->m_cell;
-		} else {
-			list.reset();
-		}
+		DEBUG_ASSERTCRASH(curInfo->m_closed==FALSE && curInfo->m_open==TRUE, ("Serious error - Invalid flags. jba"));
+		list.remove(cur);
 		DEBUG_ASSERTCRASH(cur == curInfo->m_cell, ("Bad backpointer in PathfindCellInfo"));
 		curInfo->m_nextOpen = nullptr;
 		curInfo->m_prevOpen = nullptr;
 		curInfo->m_open = FALSE;
 		cur->releaseInfo();
 	}
+	list.reset();
 	return count;
 }
 
@@ -2291,6 +2166,12 @@ static void __fastcall resolveZones(Int srcZone, Int targetZone, zoneStorageType
 	}
 }
 
+#include "GameLogic/PathfindZoneRelabel.h"
+
+// Zone rebuild merges go through these instead of resolveZones' full scans (same results, see PathfindZoneRelabel.h).
+// 0: labelling and flattenZones, 1 to 6: the hierarchical, water, rubble, cliff, terrain and crusher tables.
+static PathfindZoneRelabel<zoneStorageType> s_zoneRelabel[7];
+
 static void flattenZones(zoneStorageType *zoneArray, zoneStorageType *zoneHierarchical, Int sizeOfZones)
 {
 	Int i;
@@ -2303,11 +2184,13 @@ static void flattenZones(zoneStorageType *zoneArray, zoneStorageType *zoneHierar
 	}
 #if 1
 
+	PathfindZoneRelabel<zoneStorageType> &relabel = s_zoneRelabel[0];
+	relabel.build(zoneArray, sizeOfZones, sizeOfZones);
 	for (i=0; i<sizeOfZones; i++) {
 		Int zone1 = zoneArray[i];
 		Int zone2 = zoneHierarchical[i];
 		if (zone1!=zone2) {
-			resolveZones(zone1, zone2, zoneArray, sizeOfZones);
+			relabel.resolve(zone1, zone2, zoneArray);
 		}
 	}
 #endif
@@ -2328,6 +2211,22 @@ inline void applyZone(PathfindCell &targetCell, const PathfindCell &sourceCell, 
 	}
 	resolveZones(srcZone, targetZone, zoneEquivalency, sizeOfZE);
 
+}
+
+inline void applyZone(PathfindCell &targetCell, const PathfindCell &sourceCell, zoneStorageType *zoneEquivalency, PathfindZoneRelabel<zoneStorageType> &relabel)
+{
+	DEBUG_ASSERTCRASH(sourceCell.getZone()!=0, ("Unset source zone."));
+	Int srcZone = zoneEquivalency[sourceCell.getZone()];
+	Int targetZone = zoneEquivalency[targetCell.getZone()];
+
+	if (targetZone == 0) {
+		targetCell.setZone(srcZone);
+		return;
+	}
+	if (targetZone == srcZone) {
+		return; // already match.
+	}
+	relabel.resolve(srcZone, targetZone, zoneEquivalency);
 }
 
 inline void applyBlockZone(PathfindCell &targetCell, const PathfindCell &sourceCell,
@@ -2690,6 +2589,8 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	for (i=0; i<maxZones; i++) {
 		zoneEquivalency[i] = i;
 	}
+	s_zoneRelabel[0].clear(maxZones);
+	s_zoneRelabel[0].add(zoneEquivalency, 0);
 	for (i=0; i<=LAYER_LAST; i++) {
 		layers[i].setZone(0);
 	}
@@ -2725,16 +2626,17 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 					if (i>bounds.lo.x) {
 						if (map[i][j].getType() == map[i-1][j].getType()) {
-							applyZone(map[i][j], map[i-1][j], zoneEquivalency, m_maxZone);
+							applyZone(map[i][j], map[i-1][j], zoneEquivalency, s_zoneRelabel[0]);
 						}
 					}
 					if (j>bounds.lo.y) {
 						if (map[i][j].getType() == map[i][j-1].getType()) {
-							applyZone(map[i][j], map[i][j-1], zoneEquivalency, m_maxZone);
+							applyZone(map[i][j], map[i][j-1], zoneEquivalency, s_zoneRelabel[0]);
 						}
 					}
 					if (cell->getZone()==0) {
 						cell->setZone(m_maxZone);
+						s_zoneRelabel[0].add(zoneEquivalency, m_maxZone);
 						m_maxZone++;
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
 						if (m_maxZone>= maxZones) {
@@ -2831,6 +2733,12 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 		m_crusherZones[i] = i;
 		m_hierarchicalZones[i] = i;
 	}
+	s_zoneRelabel[1].build(m_hierarchicalZones, m_maxZone, m_zonesAllocated);
+	s_zoneRelabel[2].build(m_groundWaterZones, m_maxZone, m_zonesAllocated);
+	s_zoneRelabel[3].build(m_groundRubbleZones, m_maxZone, m_zonesAllocated);
+	s_zoneRelabel[4].build(m_groundCliffZones, m_maxZone, m_zonesAllocated);
+	s_zoneRelabel[5].build(m_terrainZones, m_maxZone, m_zonesAllocated);
+	s_zoneRelabel[6].build(m_crusherZones, m_maxZone, m_zonesAllocated);
 
 	for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
 		for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
@@ -2839,7 +2747,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 			if ( (r_thisCell.getConnectLayer() > LAYER_GROUND) &&
 				(r_thisCell.getType() == PathfindCell::CELL_CLEAR) ) {
 				PathfindLayer *layer = layers + r_thisCell.getConnectLayer();
-				resolveZones(r_thisCell.getZone(), layer->getZone(), m_hierarchicalZones, m_maxZone);
+				s_zoneRelabel[1].resolve(r_thisCell.getZone(), layer->getZone(), m_hierarchicalZones);
 			}
 
 			if ( i > globalBounds.lo.x && r_thisCell.getZone() != map[i-1][j].getZone() ) {
@@ -2847,47 +2755,47 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
 				if (r_thisCell.getType() == r_leftCell.getType()) {
-					applyZone(r_thisCell, r_leftCell, m_hierarchicalZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_hierarchicalZones, s_zoneRelabel[1]);
 				}
 				if (waterGround(r_thisCell, r_leftCell)) {
-					applyZone(r_thisCell, r_leftCell, m_groundWaterZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_groundWaterZones, s_zoneRelabel[2]);
 				}
 				if (groundRubble(r_thisCell, r_leftCell)) {
-					applyZone(r_thisCell, r_leftCell, m_groundRubbleZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_groundRubbleZones, s_zoneRelabel[3]);
 				}
 				if (groundCliff(r_thisCell, r_leftCell)) {
-					applyZone(r_thisCell, r_leftCell, m_groundCliffZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_groundCliffZones, s_zoneRelabel[4]);
 				}
 				if (terrain(r_thisCell, r_leftCell)) {
-					applyZone(r_thisCell, r_leftCell, m_terrainZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_terrainZones, s_zoneRelabel[5]);
 				}
 				if (crusherGround(r_thisCell, r_leftCell)) {
-					applyZone(r_thisCell, r_leftCell, m_crusherZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_crusherZones, s_zoneRelabel[6]);
 				}
 #else
 				//if this is true, skip all the ones below
 				if (r_thisCell.getType() == r_leftCell.getType())
-					applyZone(r_thisCell, r_leftCell, m_hierarchicalZones, m_maxZone);
+					applyZone(r_thisCell, r_leftCell, m_hierarchicalZones, s_zoneRelabel[1]);
 				else {
 					Bool notTerrainOrCrusher = TRUE; // if this is false, skip the if-else-ladder below
 
 					if (terrain(r_thisCell, r_leftCell)) {
-						applyZone(r_thisCell, r_leftCell, m_terrainZones, m_maxZone);
+						applyZone(r_thisCell, r_leftCell, m_terrainZones, s_zoneRelabel[5]);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if (crusherGround(r_thisCell, r_leftCell)) {
-						applyZone(r_thisCell, r_leftCell, m_crusherZones, m_maxZone);
+						applyZone(r_thisCell, r_leftCell, m_crusherZones, s_zoneRelabel[6]);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if ( notTerrainOrCrusher ) {
 						if (waterGround(r_thisCell, r_leftCell))
-							applyZone(r_thisCell, r_leftCell, m_groundWaterZones, m_maxZone);
+							applyZone(r_thisCell, r_leftCell, m_groundWaterZones, s_zoneRelabel[2]);
 						else if (groundRubble(r_thisCell, r_leftCell))
-							applyZone(r_thisCell, r_leftCell, m_groundRubbleZones, m_maxZone);
+							applyZone(r_thisCell, r_leftCell, m_groundRubbleZones, s_zoneRelabel[3]);
 						else if (groundCliff(r_thisCell, r_leftCell))
-							applyZone(r_thisCell, r_leftCell, m_groundCliffZones, m_maxZone);
+							applyZone(r_thisCell, r_leftCell, m_groundCliffZones, s_zoneRelabel[4]);
 					}
 
 				}
@@ -2900,47 +2808,47 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
 				if (r_thisCell.getType() == r_topCell.getType()) {
-					applyZone(r_thisCell, r_topCell, m_hierarchicalZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_hierarchicalZones, s_zoneRelabel[1]);
 				}
 				if (waterGround(r_thisCell, r_topCell)) {
-					applyZone(r_thisCell, r_topCell, m_groundWaterZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_groundWaterZones, s_zoneRelabel[2]);
 				}
 				if (groundRubble(r_thisCell, r_topCell)) {
-					applyZone(r_thisCell, r_topCell, m_groundRubbleZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_groundRubbleZones, s_zoneRelabel[3]);
 				}
 				if (groundCliff(r_thisCell, r_topCell)) {
-					applyZone(r_thisCell, r_topCell, m_groundCliffZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_groundCliffZones, s_zoneRelabel[4]);
 				}
 				if (terrain(r_thisCell, r_topCell)) {
-					applyZone(r_thisCell, r_topCell, m_terrainZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_terrainZones, s_zoneRelabel[5]);
 				}
 				if (crusherGround(r_thisCell, r_topCell)) {
-					applyZone(r_thisCell, r_topCell, m_crusherZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_crusherZones, s_zoneRelabel[6]);
 				}
 #else
 				//if this is true, skip all the ones below
 				if (r_thisCell.getType() == r_topCell.getType())
-					applyZone(r_thisCell, r_topCell, m_hierarchicalZones, m_maxZone);
+					applyZone(r_thisCell, r_topCell, m_hierarchicalZones, s_zoneRelabel[1]);
 				else {
 					Bool notTerrainOrCrusher = TRUE; // if this is false, skip the if-else-ladder below
 
 					if (terrain(r_thisCell, r_topCell)) {
-						applyZone(r_thisCell, r_topCell, m_terrainZones, m_maxZone);
+						applyZone(r_thisCell, r_topCell, m_terrainZones, s_zoneRelabel[5]);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if (crusherGround(r_thisCell, r_topCell)) {
-						applyZone(r_thisCell, r_topCell, m_crusherZones, m_maxZone);
+						applyZone(r_thisCell, r_topCell, m_crusherZones, s_zoneRelabel[6]);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if (notTerrainOrCrusher) {
 						if (waterGround(r_thisCell, r_topCell))
-							applyZone(r_thisCell, r_topCell, m_groundWaterZones, m_maxZone);
+							applyZone(r_thisCell, r_topCell, m_groundWaterZones, s_zoneRelabel[2]);
 						else if (groundRubble(r_thisCell, r_topCell))
-							applyZone(r_thisCell, r_topCell, m_groundRubbleZones, m_maxZone);
+							applyZone(r_thisCell, r_topCell, m_groundRubbleZones, s_zoneRelabel[3]);
 						else if (groundCliff(r_thisCell, r_topCell))
-							applyZone(r_thisCell, r_topCell, m_groundCliffZones, m_maxZone);
+							applyZone(r_thisCell, r_topCell, m_groundCliffZones, s_zoneRelabel[4]);
 					}
 
 				}
@@ -4030,6 +3938,7 @@ Pathfinder::Pathfinder() :m_map(nullptr)
 {
 	debugPath = nullptr;
 	PathfindCellInfo::allocateCellInfos();
+	m_openList.init(CELL_INFOS_TO_ALLOCATE);
 	reset();
 }
 
@@ -4894,8 +4803,9 @@ void Pathfinder::debugShowSearch(  Bool pathFound  )
 		addIcon(nullptr, 0, 0, color);	 // erase.
 	}
 
-	for( s = m_openList.getHead(); s; s=s->getNextOpen() )
+	for( Int openNdx = 0; openNdx < m_openList.size(); ++openNdx )
 	{
+		s = m_openList.at(openNdx);
 		// create objects to show path - they decay
 		RGBColor color;
 		color.red = color.green = 0;
@@ -5263,6 +5173,57 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 		}
 	}
 	return true;
+}
+
+// One search expands each cell many times over (every expansion also walks the line to the goal), and
+// checkForMovement only reads what stays fixed until the search ends: unit positions and goals in the
+// cells, the object's ignored obstacle, relationships. So its answer is remembered per search. The open
+// list generation changes at every search start (each one resets the open list). A collision only
+// evicts, it never returns another key's answer, so the results are exactly checkForMovement's.
+struct MoveCheckCacheEntry
+{
+	UnsignedInt generation;
+	ObjectID obj;
+	Int x, y, radius;
+	Int layer;
+	Bool centerInCell, considerTransient;
+	Bool result, enemyFixed, allyMoving, allyGoal;
+	Int allyFixedCount;
+};
+enum { MOVE_CHECK_CACHE_SIZE = 16384 }; // power of two
+static MoveCheckCacheEntry s_moveCheckCache[MOVE_CHECK_CACHE_SIZE];
+
+Bool Pathfinder::checkForMovementInSearch(const Object *obj, TCheckMovementInfo &info)
+{
+	if (!obj) {
+		return checkForMovement(obj, info);
+	}
+	const UnsignedInt generation = m_openList.getGeneration();
+	const UnsignedInt h = ((UnsignedInt)info.cell.x * 73856093u) ^ ((UnsignedInt)info.cell.y * 19349663u) ^ ((UnsignedInt)info.layer * 83492791u) ^ ((UnsignedInt)info.radius * 2654435761u);
+	MoveCheckCacheEntry &e = s_moveCheckCache[h & (MOVE_CHECK_CACHE_SIZE - 1)];
+	if (e.generation == generation && generation != 0 && e.obj == obj->getID() && e.x == info.cell.x && e.y == info.cell.y
+		&& e.layer == (Int)info.layer && e.radius == info.radius && e.centerInCell == info.centerInCell && e.considerTransient == info.considerTransient) {
+		info.allyFixedCount = e.allyFixedCount;
+		info.enemyFixed = e.enemyFixed;
+		info.allyMoving = e.allyMoving;
+		info.allyGoal = e.allyGoal;
+		return e.result;
+	}
+	const Bool result = checkForMovement(obj, info);
+	e.generation = generation;
+	e.obj = obj->getID();
+	e.x = info.cell.x;
+	e.y = info.cell.y;
+	e.layer = (Int)info.layer;
+	e.radius = info.radius;
+	e.centerInCell = info.centerInCell;
+	e.considerTransient = info.considerTransient;
+	e.result = result;
+	e.enemyFixed = info.enemyFixed;
+	e.allyMoving = info.allyMoving;
+	e.allyGoal = info.allyGoal;
+	e.allyFixedCount = info.allyFixedCount;
+	return result;
 }
 
 /**
@@ -6200,7 +6161,7 @@ struct ExamineCellsStruct
 			info.radius = d->radius;
 			info.considerTransient = false;
 			info.acceptableSurfaces = d->theLoco->getValidSurfaces();
-			if (!d->thePathfinder->checkForMovement(d->obj, info)) {
+			if (!d->thePathfinder->checkForMovementInSearch(d->obj, info)) {
 				return 1; //abort.
 			}
 
@@ -6384,7 +6345,7 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 			if (dy<0) dy = -dy;
 			if (dx>1+radius) info.considerTransient = false;
 			if (dy>1+radius) info.considerTransient = false;
-			if (!checkForMovement(obj, info) || info.enemyFixed) {
+			if (!checkForMovementInSearch(obj, info) || info.enemyFixed) {
 				if (!m_isTunneling) {
 					continue;
 				}

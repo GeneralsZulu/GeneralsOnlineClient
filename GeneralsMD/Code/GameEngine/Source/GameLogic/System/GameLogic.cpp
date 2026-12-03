@@ -2243,6 +2243,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			TheGameClient->preloadAssets(TheGlobalData->m_timeOfDay);
 		}
 	}
+	else if (!TheGlobalData->m_headless)
+	{
+		TheGameClient->preloadFactionAssets(TheGlobalData->m_timeOfDay);
+	}
 
 	//put this here somewhat randomly.
 	TheControlBar->hideCommunicator(FALSE);

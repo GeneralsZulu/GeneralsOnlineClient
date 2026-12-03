@@ -206,9 +206,17 @@ protected:
 // Fits in 4 bits for now
 enum {MAX_WALL_PIECES = 128};
 
+#include "GameLogic/PathfindOpenHeap.h"
+
+class PathfindCell;
+struct PathfindOpenTraits;
+// The A* open list: a heap with the pop order of the sorted list it replaced, see PathfindOpenHeap.h.
+typedef PathfindOpenHeap<PathfindCell, PathfindOpenTraits> PathfindOpenList;
+
 class PathfindCellInfo
 {
 	friend class PathfindCell;
+	friend struct PathfindOpenTraits;
 public:
 #if RETAIL_COMPATIBLE_PATHFINDING
 	static void forceCleanPathFindCellInfos();
@@ -230,6 +238,9 @@ protected:
 	PathfindCell *m_cell;															///< Cell this info belongs to currently.
 
 	UnsignedShort m_totalCost, m_costSoFar;	///< cost estimates for A* search
+
+	Int m_openHeapIndex;	///< slot in the open list heap, -1 when not on it
+	UnsignedInt m_openSeq;	///< open list insertion order, breaks cost ties like the old sorted list
 
 	/// have to include cell's coordinates, since cells are often accessed via pointer only
 	ICoord2D m_pos;
@@ -266,8 +277,6 @@ public:
 	PathfindCell* getHead() const { return m_head; }
 
 	Bool empty() const { return m_head == nullptr; }
-
-	Bool canReverseSort(PathfindCell& currentCell) const;
 
 private:
 	PathfindCell* m_head;
@@ -339,17 +348,11 @@ public:
 	void forwardInsertionSortRetailCompatible(PathfindCellList& list);
 #endif
 
-	// Forward insertion sort, in ascending cost order
-	void forwardInsertionSort(PathfindCellList& list);
-
-	// Reverse insertion sort, in ascending cost order
-	void reverseInsertionSort(PathfindCellList& list);
-
 	/// put self on "open" list in ascending cost order
-	void putOnSortedOpenList( PathfindCellList &list );
+	void putOnSortedOpenList( PathfindOpenList &list );
 
 	/// remove self from "open" list
-	void removeFromOpenList( PathfindCellList &list );
+	void removeFromOpenList( PathfindOpenList &list );
 
 	/// put self on "closed" list, return new list
 	void putOnClosedList( PathfindCellList &list );
@@ -360,8 +363,8 @@ public:
 	/// remove all cells from closed list.
 	static Int releaseClosedList( PathfindCellList &list );
 
-	/// remove all cells from closed list.
-	static Int releaseOpenList( PathfindCellList &list );
+	/// remove all cells from open list.
+	static Int releaseOpenList( PathfindOpenList &list );
 
 	inline PathfindCell *getNextOpen() {return m_info->m_nextOpen?m_info->m_nextOpen->m_cell: nullptr;}
 	inline PathfindCell *getPrevOpen() {return m_info->m_prevOpen?m_info->m_prevOpen->m_cell: nullptr;}
@@ -377,7 +380,6 @@ public:
 	inline UnsignedInt getCostSoFar() const {return m_info->m_costSoFar;}
 	inline UnsignedInt getTotalCost() const {return m_info->m_totalCost;}
 
-	inline UnsignedInt getTotalCostDifference(PathfindCell& other) const;
 
 	inline void setCostSoFar(UnsignedInt cost) { if( m_info ) m_info->m_costSoFar = cost;}
 	inline void setTotalCost(UnsignedInt cost) { if( m_info ) m_info->m_totalCost = cost;}
@@ -412,6 +414,7 @@ public:
 	PathfindLayerEnum getConnectLayer() const { return (PathfindLayerEnum)m_connectsToLayer; }				///< get the cell layer connect id
 
 private:
+	friend struct PathfindOpenTraits;
 	PathfindCellInfo *m_info;
 	ObjectID m_obstacleID;	                  ///< the object ID who overlaps this cell
 	UnsignedInt m_blockedByAlly : 1;          ///< True if this cell is blocked by an allied unit.
@@ -429,6 +432,14 @@ private:
 };
 
 typedef PathfindCell *PathfindCellP;
+
+// Open list heap access to a cell's search info (cells on the open list always have one).
+struct PathfindOpenTraits
+{
+	static UnsignedInt cost(const PathfindCell *c) { return c->m_info->m_totalCost; }
+	static UnsignedInt &seq(PathfindCell *c) { return c->m_info->m_openSeq; }
+	static Int &index(PathfindCell *c) { return c->m_info->m_openHeapIndex; }
+};
 
 
 // how close a unit has to be in z to interact with the layer.
@@ -806,6 +817,7 @@ protected:
 	void adjustCoordToCell(Int cellX, Int cellY, Bool centerInCell, Coord3D &pos, PathfindLayerEnum layer);
 	Bool checkDestination(const Object *obj, Int cellX, Int cellY, PathfindLayerEnum layer, Int iRadius, Bool centerInCell);
 	Bool checkForMovement(const Object *obj, TCheckMovementInfo &info);
+	Bool checkForMovementInSearch(const Object *obj, TCheckMovementInfo &info);	///< checkForMovement, remembered for the rest of the current search
 	Bool segmentIntersectsTallBuilding(const PathNode *curNode, PathNode *nextNode,
 		ObjectID ignoreBuilding, Coord3D *insertPos1, Coord3D *insertPos2, Coord3D *insertPos3);	///< Return true if the straight line between the given points intersects a tall building.
 	Bool circleClipsTallBuilding(const Coord3D *from, const Coord3D *to, Real radius, ObjectID ignoreBuilding, Coord3D *adjustTo);	///< Return true if the circle at the end of the line between the given points intersects a tall building.
@@ -889,7 +901,7 @@ private:
 	IRegion2D m_extent;														///< Grid extent limits
 	IRegion2D m_logicalExtent;										///< Logical grid extent limits
 
-	PathfindCellList m_openList;									///< Cells ready to be explored
+	PathfindOpenList m_openList;									///< Cells ready to be explored
 	PathfindCellList m_closedList;								///< Cells already explored
 
 	Bool m_isMapReady;														///< True if all cells of map have been classified
