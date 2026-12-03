@@ -1338,6 +1338,31 @@ static void StartPressed()
 //-------------------------------------------------------------------------------------------------
 /** Update options on screen */
 //-------------------------------------------------------------------------------------------------
+// Last map (lowercased path) the "no AI support" line was shown for; cleared when the
+// condition goes away so it can warn again. Local only, never sent as chat.
+static AsciiString s_noAIMapWarnedFor;
+
+static void wolCheckNoAIMapWarning(const GameInfo *game)
+{
+	if (GameNeedsNoAIMapWarning(game))
+	{
+		AsciiString lowerMap = game->getMap();
+		lowerMap.toLower();
+		if (lowerMap != s_noAIMapWarnedFor)
+		{
+			s_noAIMapWarnedFor = lowerMap;
+			if (listboxGameSetupChat)
+			{
+				GadgetListBoxAddEntryText(listboxGameSetupChat, TheGameText->fetchOrSubstitute("GUI:MapNoAISupport", L"Warning: this map was not made for AI players. AI players may not build a base or attack on it."), GameMakeColor(255, 194, 15, 255), -1, -1);
+			}
+		}
+	}
+	else
+	{
+		s_noAIMapWarnedFor.clear();
+	}
+}
+
 void WOLDisplayGameOptions()
 {
 	if (!parentWOLGameSetup)
@@ -1446,6 +1471,8 @@ void WOLDisplayGameOptions()
   }
 
   DEBUG_ASSERTCRASH( index < itemCount, ("Could not find new starting cash amount %d in list", theGame->getStartingCash().countMoney() ) );
+
+	wolCheckNoAIMapWarning(theGame);
 }
 
 
@@ -1709,6 +1736,8 @@ void WOLDisplaySlotList(void)
     WOLRefreshConnectionIndicators();
 
     wolEnforceFFAColors(game);
+
+    wolCheckNoAIMapWarning(game);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2827,6 +2856,7 @@ Bool initialAcceptEnable = FALSE;
 //-------------------------------------------------------------------------------------------------
 void WOLGameSetupMenuInit( WindowLayout *layout, void *userData )
 {
+	s_noAIMapWarnedFor.clear();
 	s_randomizeCount = 0;
 	RadarvanMapSummaryReset(); // no "/intel" reply from a previous lobby
 	s_localSlotChosen = FALSE;

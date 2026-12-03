@@ -44,6 +44,7 @@ class MapMetaDataReader
 {
 public:
 	MapMetaDataReader()
+		: m_supportsAI(TRUE)
 	{
 		// Path-distance fields are optional in the cache INI (only pairs the
 		// build actually computed get written), so they must default to 0
@@ -56,6 +57,7 @@ public:
 	Region3D m_extent;
 	Int m_numPlayers;
 	Bool m_isMultiplayer;
+	Bool m_supportsAI;
 	AsciiString m_asciiDisplayName;
 	AsciiString m_asciiNameLookupTag;
 
@@ -137,6 +139,7 @@ const FieldParse MapMetaDataReader::m_mapFieldParseTable[] =
 	{ "isMultiplayer",					INI::parseBool,			nullptr,	offsetof( MapMetaDataReader, m_isMultiplayer ) },
 	{ "extentMin",							INI::parseCoord3D,	nullptr, offsetof( MapMetaDataReader, m_extent.lo ) },
 	{ "extentMax",							INI::parseCoord3D,	nullptr, offsetof( MapMetaDataReader, m_extent.hi ) },
+	{ "supportsAI",							INI::parseBool,			nullptr,	offsetof( MapMetaDataReader, m_supportsAI ) },
 	{ "numPlayers",							INI::parseInt,			nullptr,	offsetof( MapMetaDataReader, m_numPlayers ) },
 	{ "fileSize",								INI::parseUnsignedInt,	nullptr,	offsetof( MapMetaDataReader, m_filesize ) },
 	{ "fileCRC",								INI::parseUnsignedInt,	nullptr,	offsetof( MapMetaDataReader, m_CRC ) },
@@ -217,6 +220,7 @@ void INI::parseMapCacheDefinition( INI* ini )
 	md.m_isOfficial = mdr.m_isOfficial != 0;
 	md.m_doesExist = TRUE;
 	md.m_isMultiplayer = mdr.m_isMultiplayer != 0;
+	md.m_supportsAI = mdr.m_supportsAI != 0;
 	md.m_numPlayers = mdr.m_numPlayers;
 	md.m_filesize = mdr.m_filesize;
 	md.m_CRC = mdr.m_CRC;

@@ -797,6 +797,31 @@ static void handleFFAModeClick()
   }
 }
 
+static void lanLocalSystemChat(const UnicodeString &text);
+
+// Last map (lowercased path) the "no AI support" line was shown for; cleared when the
+// condition goes away so it can warn again. Local only, never sent as chat.
+static AsciiString s_noAIMapWarnedFor;
+
+static void lanCheckNoAIMapWarning()
+{
+	LANGameInfo *game = TheLAN ? TheLAN->GetMyGame() : nullptr;
+	if (GameNeedsNoAIMapWarning(game))
+	{
+		AsciiString lowerMap = game->getMap();
+		lowerMap.toLower();
+		if (lowerMap != s_noAIMapWarnedFor)
+		{
+			s_noAIMapWarnedFor = lowerMap;
+			lanLocalSystemChat(TheGameText->fetchOrSubstitute("GUI:MapNoAISupport", L"Warning: this map was not made for AI players. AI players may not build a base or attack on it."));
+		}
+	}
+	else
+	{
+		s_noAIMapWarnedFor.clear();
+	}
+}
+
 void lanUpdateSlotList()
 {
 	if(!AreSlotListUpdatesEnabled() || s_isIniting)
@@ -805,6 +830,7 @@ void lanUpdateSlotList()
 		comboBoxPlayerTemplate, comboBoxTeam, buttonAccept, buttonStart, buttonMapStartPosition);
 
 	updateMapStartSpots(TheLAN->GetMyGame(), buttonMapStartPosition);
+	lanCheckNoAIMapWarning();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1195,6 +1221,7 @@ void DeinitLanGameGadgets()
 //-------------------------------------------------------------------------------------------------
 void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 {
+	s_noAIMapWarnedFor.clear();
 	s_randomizeCount = 0;
 	RadarvanMapSummaryReset(); // no "/intel" reply from a previous lobby
 	if (TheLAN->GetMyGame() && TheLAN->GetMyGame()->isGameInProgress())
@@ -1370,6 +1397,7 @@ void updateGameOptions()
 
     DEBUG_ASSERTCRASH( index < itemCount, ("Could not find new starting cash amount %d in list", theGame->getStartingCash().countMoney() ) );
 	}
+	lanCheckNoAIMapWarning();
 }
 
 

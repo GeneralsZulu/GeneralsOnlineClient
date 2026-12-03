@@ -41,6 +41,7 @@ struct FileInfo;
 class Image;
 class DataChunkInput;
 struct DataChunkInfo;
+class GameInfo;
 // This matches the windows timestamp.
 enum { SUPPLY_TECH_SIZE = 15};
 typedef std::list <ICoord2D> ICoord2DList;
@@ -88,6 +89,7 @@ class MapMetaData
 {
 public:
 	MapMetaData()
+		: m_supportsAI(TRUE)
 	{
 		Int i, j;
 		for (i = 0; i < MAX_MAP_START_SPOTS; ++i)
@@ -101,6 +103,10 @@ public:
 	Int m_numPlayers;
 
 	Bool m_isMultiplayer;
+	/// TRUE unless the map has m_numPlayers >= 2 and lacks, for some start position N in
+	/// 1..m_numPlayers, a polygon trigger named exactly InnerPerimeter<N> or OuterPerimeter<N>
+	/// (case sensitive). The stock skirmish AI scripts depend on those triggers. Unknown is TRUE.
+	Bool m_supportsAI;
 	Bool m_isOfficial;
 	Bool m_doesExist; ///< Flag to indicate whether the map physically exists. Should be true.
 	UnsignedInt m_filesize;
@@ -217,3 +223,7 @@ Bool parseMapPreviewChunk(DataChunkInput &file, DataChunkInfo *info, void *userD
 void findDrawPositions( Int startX, Int startY, Int width, Int height, Region3D extent,
 															 ICoord2D *ul, ICoord2D *lr );
 Bool WouldMapTransfer( const AsciiString& mapName );
+
+/// TRUE when at least one slot of the game is an AI and the game's map is in the map cache
+/// but does not support AI (MapMetaData::m_supportsAI). FALSE for unknown (uncached) maps.
+Bool GameNeedsNoAIMapWarning(const GameInfo *game);

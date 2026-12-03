@@ -906,6 +906,29 @@ void updateMapStartSpots( GameInfo *myGame, GameWindow *buttonMapStartPositions[
 	}
 }
 
+// Last map (lowercased path) the "no AI support" popup was shown for; cleared when the
+// condition goes away so it can warn again.
+static AsciiString s_noAIMapWarnedFor;
+
+static void skirmishCheckNoAIMapWarning()
+{
+	if (GameNeedsNoAIMapWarning(TheSkirmishGameInfo))
+	{
+		AsciiString lowerMap = TheSkirmishGameInfo->getMap();
+		lowerMap.toLower();
+		if (lowerMap != s_noAIMapWarnedFor)
+		{
+			s_noAIMapWarnedFor = lowerMap;
+			MessageBoxOk(TheGameText->fetchOrSubstitute("GUI:MapNoAISupportTitle", L"Map Has No AI Support"),
+				TheGameText->fetchOrSubstitute("GUI:MapNoAISupport", L"Warning: this map was not made for AI players. AI players may not build a base or attack on it."), nullptr);
+		}
+	}
+	else
+	{
+		s_noAIMapWarnedFor.clear();
+	}
+}
+
 static void handlePlayerSelection(int index)
 {
   if( index == 0 || index >=MAX_SLOTS)
@@ -927,6 +950,7 @@ static void handlePlayerSelection(int index)
 
 	}
   //skirmishUpdateSlotList();
+	skirmishCheckNoAIMapWarning();
 }
 
 static void handleColorSelection(int index)
@@ -1227,6 +1251,7 @@ void skirmishUpdateSlotList()
 									  comboBoxTeam, nullptr, buttonStart, buttonMapStartPosition );
 		updateMapStartSpots(TheSkirmishGameInfo, buttonMapStartPosition, FALSE);
     doUpdateSlotList = TRUE;
+    skirmishCheckNoAIMapWarning();
   }
 }
 void updateSkirmishGameOptions();
@@ -1325,6 +1350,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 
 	sandboxOk = FALSE;
+	s_noAIMapWarnedFor.clear();
   doUpdateSlotList = FALSE;
   if( !TheSkirmishGameInfo )
 	{

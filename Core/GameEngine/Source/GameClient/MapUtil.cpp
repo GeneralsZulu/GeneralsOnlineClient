@@ -77,7 +77,9 @@ static const char *mapExtension = ".map";
 // MapCache.ini files that earlier Zulu builds polluted with cratePosition /
 // techDerrickPosition fields (which crash the retail vanilla parser). Bump
 // when the on-disk Zulu cache format gains new fields the engine relies on.
-static const char *MAP_CACHE_FORMAT_VERSION_TAG = "; MapCacheFormatVersion = 6";
+// Format v7 adds supportsAI (map has InnerPerimeter<N>/OuterPerimeter<N> triggers
+// for every start position).
+static const char *MAP_CACHE_FORMAT_VERSION_TAG = "; MapCacheFormatVersion = 7";
 
 static Bool hasZuluFormatSentinel(const AsciiString &filename)
 {
@@ -181,6 +183,7 @@ struct CachedBridgeSpan
 };
 
 static std::vector<CachedWaterArea> m_waterAreas;
+static std::set<AsciiString> m_triggerNames;	// every polygon trigger name in the map being scanned
 static std::vector<CachedBridgeSpan> m_bridgeSpans;
 static Coord3D m_pendingBridgeStart;
 static AsciiString m_pendingBridgeName;
@@ -232,7 +235,8 @@ static void finalizeWaterArea(CachedWaterArea &area)
 	m_waterAreas.push_back(area);
 }
 
-// Minimal reader for the PolygonTriggers chunk keeping only water areas.
+// Minimal reader for the PolygonTriggers chunk keeping only water areas and
+// the set of trigger names (for the supportsAI check).
 // Field layout follows PolygonTrigger::ParsePolygonTriggersDataChunk.
 static Bool ParseWaterAreasDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
@@ -240,7 +244,7 @@ static Bool ParseWaterAreasDataChunk(DataChunkInput &file, DataChunkInfo *info, 
 	while (count > 0)
 	{
 		count--;
-		file.readAsciiString();	// trigger name
+		m_triggerNames.insert(file.readAsciiString());	// trigger name
 		if (info->version >= K_TRIGGERS_VERSION_4)
 			file.readAsciiString();	// layer name
 		file.readInt();	// trigger id
@@ -789,6 +793,7 @@ static void resetMap()
 
 #if RTS_ZEROHOUR
 	m_waterAreas.clear();
+	m_triggerNames.clear();
 	m_bridgeSpans.clear();
 	m_havePendingBridgeStart = FALSE;
 #endif
@@ -909,6 +914,7 @@ void MapCache::writeCacheINI( const AsciiString &mapDir )
 
 			fprintf(fp, "  isMultiplayer = %s\n", (md.m_isMultiplayer)?"yes":"no");
 			fprintf(fp, "  numPlayers = %d\n", md.m_numPlayers);
+			fprintf(fp, "  supportsAI = %s\n", (md.m_supportsAI)?"yes":"no");
 
 			fprintf(fp, "  extentMin = X:%2.2f Y:%2.2f Z:%2.2f\n", md.m_extent.lo.x, md.m_extent.lo.y, md.m_extent.lo.z);
 			fprintf(fp, "  extentMax = X:%2.2f Y:%2.2f Z:%2.2f\n", md.m_extent.hi.x, md.m_extent.hi.y, md.m_extent.hi.z);
@@ -1341,6 +1347,27 @@ Bool MapCache::addMap(
 	md.m_waypoints.update();
 	md.m_numPlayers = md.m_waypoints.m_numStartSpots;
 	md.m_isMultiplayer = (md.m_numPlayers >= 2);
+#if RTS_ZEROHOUR
+	// The stock skirmish AI scripts need the polygon triggers InnerPerimeter<N> and
+	// OuterPerimeter<N> (INNER_PERIMETER/OUTER_PERIMETER in GameLogic/Scripts.h) for every
+	// start position N. Names are compared case sensitively.
+	if (md.m_numPlayers >= 2)
+	{
+		Int spot;
+		for (spot = 1; spot <= md.m_numPlayers; ++spot)
+		{
+			AsciiString inner;
+			AsciiString outer;
+			inner.format("InnerPerimeter%d", spot);
+			outer.format("OuterPerimeter%d", spot);
+			if (m_triggerNames.find(inner) == m_triggerNames.end() || m_triggerNames.find(outer) == m_triggerNames.end())
+			{
+				md.m_supportsAI = FALSE;
+				break;
+			}
+		}
+	}
+#endif
 	md.m_timestamp.m_highTimeStamp = fileInfo.timestampHigh;
 	md.m_timestamp.m_lowTimeStamp = fileInfo.timestampLow;
 	md.m_supplyPositions = m_supplyPositions;
@@ -1418,6 +1445,7 @@ Bool MapCache::addMap(
 
 	DEBUG_LOG(("  isMultiplayer = %s", (md.m_isMultiplayer)?"yes":"no"));
 	DEBUG_LOG(("  numPlayers = %d", md.m_numPlayers));
+	DEBUG_LOG(("  supportsAI = %s", (md.m_supportsAI)?"yes":"no"));
 
 	DEBUG_LOG(("  extent = (%2.2f,%2.2f) -> (%2.2f,%2.2f)",
 		md.m_extent.lo.x, md.m_extent.lo.y,
@@ -2205,3 +2233,27 @@ void findDrawPositions( Int startX, Int startY, Int width, Int height, Region3D 
 
 }
 
+
+
+Bool GameNeedsNoAIMapWarning(const GameInfo *game)
+{
+	if (game == nullptr || TheMapCache == nullptr)
+		return FALSE;
+
+	Bool hasAI = FALSE;
+	Int i;
+	for (i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = game->getConstSlot(i);
+		if (slot != nullptr && slot->isAI())
+		{
+			hasAI = TRUE;
+			break;
+		}
+	}
+	if (!hasAI)
+		return FALSE;
+
+	const MapMetaData *md = TheMapCache->findMap(game->getMap());
+	return md != nullptr && !md->m_supportsAI;
+}
