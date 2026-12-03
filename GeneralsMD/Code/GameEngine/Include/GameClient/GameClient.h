@@ -152,6 +152,7 @@ public:
 	virtual void allocateShadows(); ///< create shadow resources if not already present. Used by Options screen.
 
   virtual void preloadAssets( TimeOfDay timeOfDay );									///< preload assets
+	void preloadFactionAssets( TimeOfDay timeOfDay );									///< models of everything the players' sides can build, so the first one built does not stall a logic frame
 
 	virtual Drawable *getDrawableList() { return m_drawableList; }
 

@@ -42,6 +42,8 @@
 #include "Common/PlayerList.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
+#include "Common/ReleaseLog.h"
+#include <algorithm>
 #include "Common/Xfer.h"
 #include "GameClient/Anim2D.h"
 #include "GameClient/CampaignManager.h"
@@ -1105,6 +1107,39 @@ void GameClient::allocateShadows()
 	Drawable *draw;
 	for( draw = firstDrawable(); draw; draw = draw->getNextDrawable() )
 		draw->allocateShadows();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Loads the models of every buildable thing on the sides in this match, the way preloadAssets
+	* does for KINDOF_PRELOAD (a temporary drawable per template). Client only: nothing here touches
+	* game logic. Without it the first structure or unit of each type loads its models inside the
+	* logic frame that creates it (20 to 45 ms on a 15 W laptop). */
+//-------------------------------------------------------------------------------------------------
+void GameClient::preloadFactionAssets( TimeOfDay timeOfDay )
+{
+	const UnsignedInt start = timeGetTime();
+	std::vector<AsciiString> sides;
+	Int i;
+	for (i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		const AsciiString side = ThePlayerList->getNthPlayer(i)->getSide();
+		if (side.isNotEmpty() && std::find(sides.begin(), sides.end(), side) == sides.end())
+			sides.push_back(side);
+	}
+	Int count = 0;
+	for (const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate())
+	{
+		if (!t->isBuildableItem() || std::find(sides.begin(), sides.end(), t->getDefaultOwningSide()) == sides.end())
+			continue;
+		Drawable *draw = TheThingFactory->newDrawable(t);
+		if (draw)
+		{
+			draw->preloadAssets(timeOfDay);
+			destroyDrawable(draw);
+			++count;
+		}
+	}
+	ReleaseLog("PRELOAD factions sides=%d templates=%d ms=%u", (int)sides.size(), count, timeGetTime() - start);
 }
 
 //-------------------------------------------------------------------------------------------------
