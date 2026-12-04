@@ -2243,7 +2243,8 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			TheGameClient->preloadAssets(TheGlobalData->m_timeOfDay);
 		}
 	}
-	else if (!TheGlobalData->m_headless)
+	// the shell map is the main menu background; nothing is built there, so the faction preload would only delay the menu
+	else if (!TheGlobalData->m_headless && m_gameMode != GAME_SHELL)
 	{
 		TheGameClient->preloadFactionAssets(TheGlobalData->m_timeOfDay);
 	}
