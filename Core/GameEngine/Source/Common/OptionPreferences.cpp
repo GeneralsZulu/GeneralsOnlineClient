@@ -182,6 +182,18 @@ Bool OptionPreferences::getObserverNotificationBuildingLost(void)
 	return FALSE;
 }
 
+Bool OptionPreferences::getObserverNotificationUnitStarted(void)
+{
+	OptionPreferences::const_iterator it = find("ObserverNotificationUnitStarted");
+	if (it == end())
+		return TheGlobalData->m_observerNotificationUnitStarted;
+	if (stricmp(it->second.str(), "yes") == 0)
+	{
+		return TRUE;
+	}
+	return FALSE;
+}
+
 Bool OptionPreferences::getObserverNotificationUpgradeStarted(void)
 {
 	OptionPreferences::const_iterator it = find("ObserverNotificationUpgradeStarted");
