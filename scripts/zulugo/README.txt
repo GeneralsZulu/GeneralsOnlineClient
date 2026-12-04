@@ -77,6 +77,12 @@ and anything in
     Documents\Command and Conquer Generals Zero Hour Data\GeneralsOnlineCrashData
 along with roughly when it happened.
 
+When the game crashes, Windows now saves a small crash dump and Zulu GO sends
+it, with Windows' crash report, the next time you start the game. A crash dump
+can hold bits of memory such as chat text or your login session. It is kept
+only on our server and never published. Uninstalling removes the setting and
+the dump folder.
+
 TO REMOVE IT
 ------------
 Uninstall "Zulu GO" from Add or Remove Programs. It takes away the ZuluGO

@@ -688,6 +688,7 @@ GlobalData::GlobalData()
 	m_exportStats = TRUE;
 	m_statsUrl = "https://cncstats.computersrfun.org/stats";
 	m_logsUrl = "https://cncstats.computersrfun.org/logs";
+	m_testFailFast = FALSE;
 	m_crashUrl = "https://cncstats.computersrfun.org/crash/1";
 	m_replayUrl = "https://www.radarvan.com/api/upload_replay";
 	m_mapCheckUrl = "https://cncstats.computersrfun.org/map_exists";

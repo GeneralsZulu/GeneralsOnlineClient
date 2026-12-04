@@ -27,8 +27,11 @@
 ; difference between this and unzipping the package over the game folder as
 ; README.txt describes.
 ;
-; Outside the game folder we write three things: the shortcuts, one
-; Add/Remove Programs key of our own, and -- new in 2.0.0 -- one Windows
+; Outside the game folder we write four things: the shortcuts, one
+; Add/Remove Programs key of our own, one Windows Error Reporting LocalDumps
+; key for ZuluGO.exe only (so Windows can save a minidump of a crash that
+; skips our own handler, such as heap corruption; minidump only, never a full
+; dump, and the stock GeneralsOnlineZH.exe is not touched), and -- new in 2.0.0 -- one Windows
 ; Firewall inbound allow rule for ZuluGO.exe. That last one is a deliberate
 ; exception to what this header used to promise ("we write exactly two
 ; things"), and it is worth being blunt about: while the package is installed
@@ -184,6 +187,7 @@ RequestExecutionLevel admin
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "x64.nsh"
 !include "FileFunc.nsh"
 
 !insertmacro un.GetFileName
@@ -821,6 +825,24 @@ Section "${APPNAME}" SecMain
     WriteRegDWORD HKLM "${UNINSTREGKEY}" "NoModify" 1
     WriteRegDWORD HKLM "${UNINSTREGKEY}" "NoRepair" 1
 
+    ; --- WER LocalDumps for our exe only ---------------------------------
+    ; Heap corruption and other fail-fast exits kill the process before our
+    ; crash handler runs. With this key Windows writes a minidump out of
+    ; process. Privacy rule: DumpType 1 (minidump), never 2 (full dump).
+    ; WER reads LocalDumps from the 64-bit registry view only, and this
+    ; installer is 32-bit, so switch views just for these writes. The value
+    ; stays unexpanded: WER expands %LOCALAPPDATA% for the crashing user.
+    ${If} ${RunningX64}
+        SetRegView 64
+    ${EndIf}
+    WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}" "DumpType" 1
+    WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}" "DumpCount" 2
+    WriteRegExpandStr HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}" "DumpFolder" "%LOCALAPPDATA%\ZuluGO\CrashDumps"
+    ${If} ${RunningX64}
+        SetRegView 32
+    ${EndIf}
+    CreateDirectory "$LOCALAPPDATA\ZuluGO\CrashDumps"
+
     DetailPrint "Installed to $INSTDIR\${SUBDIR}"
     DetailPrint "Shortcut runs: $INSTDIR\${SUBDIR}\${LAUNCHERNAME} (no arguments)"
     DetailPrint "Working directory: $INSTDIR"
@@ -949,12 +971,25 @@ Delete $INSTDIR by hand if you are sure it is the ${APPNAME} folder."
 
     DeleteRegKey HKLM "${UNINSTREGKEY}"
 
+    ; The WER LocalDumps key for our exe, from the 64-bit view where the
+    ; installer wrote it. Only our exe's subkey, never LocalDumps itself.
+    ${If} ${RunningX64}
+        SetRegView 64
+    ${EndIf}
+    DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}"
+    ${If} ${RunningX64}
+        SetRegView 32
+    ${EndIf}
+    SetShellVarContext current
+    RMDir /r "$LOCALAPPDATA\ZuluGO\CrashDumps"
+    RMDir "$LOCALAPPDATA\ZuluGO"
+
     ; Remove the firewall rule the installer registered. By name only: a
     ; program-scoped delete would also take out rules for that path that
     ; somebody else created, and the exe is about to be gone anyway.
     nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FWRULENAME}"'
 
-    ; Nothing else. In particular: no RMDir on the parent Zero Hour folder,
+    ; Nothing else. In particular: no other LocalDumps subkey, no RMDir on the parent Zero Hour folder,
     ; no files deleted from it, no rule touched but our own, and nothing
     ; touched under Documents -- the GeneralsOnline user data, replays, maps
     ; and saves there are not ours.

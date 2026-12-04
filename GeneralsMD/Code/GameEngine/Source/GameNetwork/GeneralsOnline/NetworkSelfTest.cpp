@@ -97,7 +97,8 @@ static std::atomic<int> s_diagUploads(0);
 // The files every diagnostic upload carries. `prev` adds the previous
 // session's logs (crash reports) on top of the current ones.
 static void diagUpload(const std::string &logsUrl, const std::string &seedLabel,
-	const std::string &playerId, Bool prev, Bool crashInfo, const AsciiString &extraPath = AsciiString::TheEmptyString)
+	const std::string &playerId, Bool prev, Bool crashInfo,
+	const std::vector<AsciiString> &extraPaths, const std::vector<AsciiString> &deleteAfterUpload)
 {
 	std::vector<AsciiString> paths;
 	paths.push_back(AsciiString(ReleaseGetLogFileName()));
@@ -116,10 +117,21 @@ static void diagUpload(const std::string &logsUrl, const std::string &seedLabel,
 		p.concat("ReleaseCrashInfo.txt");
 		paths.push_back(p);
 	}
-	if (!extraPath.isEmpty())
-		paths.push_back(extraPath);
+	size_t xi;
+	for (xi = 0; xi < extraPaths.size(); ++xi)
+	{
+		if (!extraPaths[xi].isEmpty())
+			paths.push_back(extraPaths[xi]);
+	}
 	StartDiagnosticLogUpload(AsciiString(logsUrl.c_str()), AsciiString(seedLabel.c_str()),
-		AsciiString(playerId.c_str()), paths);
+		AsciiString(playerId.c_str()), paths, deleteAfterUpload);
+}
+
+static void diagUpload(const std::string &logsUrl, const std::string &seedLabel,
+	const std::string &playerId, Bool prev, Bool crashInfo)
+{
+	std::vector<AsciiString> noExtras, noDeletes;
+	diagUpload(logsUrl, seedLabel, playerId, prev, crashInfo, noExtras, noDeletes);
 }
 
 void NetDiag_UploadLogs(const char *phase)
@@ -670,6 +682,171 @@ static void logDllFingerprint(const char *name)
 	ReleaseLog("NETDIAG dll %s: %lu bytes crc=%08lx %s", name, size, crc, path);
 }
 
+// Name of our own exe (e.g. "ZuluGO.exe"), taken from the running module.
+static std::string ownExeName()
+{
+	char exePath[MAX_PATH] = {0};
+	GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+	const char *exeName = strrchr(exePath, '\\');
+	exeName = exeName ? exeName + 1 : exePath;
+	return exeName;
+}
+
+static time_t fileTimeToTimeT(const FILETIME &ft)
+{
+	ULARGE_INTEGER u;
+	u.LowPart = ft.dwLowDateTime;
+	u.HighPart = ft.dwHighDateTime;
+	return (time_t)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
+// Start of the previous session, set in the first-pass block of the launch check.
+static time_t s_prevSessionStart = 0;
+
+// The WER LocalDumps DumpFolder the installer configured for our exe, expanded,
+// with a trailing backslash. Empty when the key or value is missing.
+static AsciiString localDumpFolder()
+{
+	std::string key = "SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\";
+	key += ownExeName();
+	HKEY hKey = nullptr;
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS)
+		return AsciiString::TheEmptyString;
+	char raw[MAX_PATH] = {0};
+	DWORD type = 0, size = sizeof(raw) - 1;
+	LONG rc = RegQueryValueExA(hKey, "DumpFolder", nullptr, &type, (LPBYTE)raw, &size);
+	RegCloseKey(hKey);
+	if (rc != ERROR_SUCCESS || (type != REG_EXPAND_SZ && type != REG_SZ) || raw[0] == '\0')
+		return AsciiString::TheEmptyString;
+	char expanded[MAX_PATH] = {0};
+	DWORD n = ExpandEnvironmentStringsA(raw, expanded, MAX_PATH);
+	if (n == 0 || n > MAX_PATH || expanded[0] == '\0')
+		return AsciiString::TheEmptyString;
+	AsciiString out(expanded);
+	if (expanded[strlen(expanded) - 1] != '\\')
+		out.concat('\\');
+	return out;
+}
+
+static const unsigned long long DUMP_UPLOAD_MAX_BYTES = 4ULL * 1024 * 1024;
+
+// Newest .dmp in the LocalDumps folder written at or after `since`, or empty.
+// Only called when the previous session crashed or died uncleanly.
+static AsciiString findPrevSessionDump(time_t since)
+{
+	const AsciiString folder = localDumpFolder();
+	if (folder.isEmpty())
+	{
+		ReleaseLog("NETDIAG LocalDumps not configured, no crash dump to look for");
+		return AsciiString::TheEmptyString;
+	}
+	AsciiString pattern = folder;
+	pattern.concat("*.dmp");
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(pattern.str(), &fd);
+	std::string bestName;
+	time_t bestTime = 0;
+	unsigned long long bestSize = 0;
+	Bool have = FALSE;
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				continue;
+			const time_t t = fileTimeToTimeT(fd.ftLastWriteTime);
+			if (t < since)
+				continue;
+			if (!have || t > bestTime)
+			{
+				have = TRUE;
+				bestTime = t;
+				bestName = fd.cFileName;
+				bestSize = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	if (!have)
+	{
+		ReleaseLog("NETDIAG no crash dump newer than %lld in %s", (long long)since, folder.str());
+		return AsciiString::TheEmptyString;
+	}
+	if (bestSize > DUMP_UPLOAD_MAX_BYTES)
+	{
+		ReleaseLog("NETDIAG crash dump %s is %llu bytes, over the 4 MB upload cap; not uploading it",
+			bestName.c_str(), bestSize);
+		return AsciiString::TheEmptyString;
+	}
+	AsciiString path = folder;
+	path.concat(bestName.c_str());
+	ReleaseLog("NETDIAG crash dump %s (%llu bytes) added to the upload", path.str(), bestSize);
+	return path;
+}
+
+// Report.wer from the newest AppCrash_<exe>_* report folder at or after `since`.
+static AsciiString findPrevSessionWerReport(time_t since)
+{
+	const std::string exeName = ownExeName();
+	static const char *const bases[] = {
+		"%ProgramData%\\Microsoft\\Windows\\WER\\ReportArchive",
+		"%ProgramData%\\Microsoft\\Windows\\WER\\ReportQueue",
+		"%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportArchive",
+		"%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportQueue"
+	};
+	std::string bestDir;
+	time_t bestTime = 0;
+	Bool have = FALSE;
+	int bi;
+	for (bi = 0; bi < 4; ++bi)
+	{
+		char dir[MAX_PATH] = {0};
+		DWORD n = ExpandEnvironmentStringsA(bases[bi], dir, MAX_PATH);
+		if (n == 0 || n > MAX_PATH)
+			continue;
+		std::string pattern = std::string(dir) + "\\AppCrash_" + exeName + "_*";
+		WIN32_FIND_DATAA fd;
+		HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
+		if (h == INVALID_HANDLE_VALUE)
+		{
+			const DWORD err = GetLastError();
+			if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+				ReleaseLog("NETDIAG WER folder %s not readable (error %lu)", dir, err);
+			continue;
+		}
+		do
+		{
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				continue;
+			const time_t t = fileTimeToTimeT(fd.ftLastWriteTime);
+			if (t < since)
+				continue;
+			if (!have || t > bestTime)
+			{
+				have = TRUE;
+				bestTime = t;
+				bestDir = std::string(dir) + "\\" + fd.cFileName;
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	if (!have)
+	{
+		ReleaseLog("NETDIAG no WER report for %s since %lld", exeName.c_str(), (long long)since);
+		return AsciiString::TheEmptyString;
+	}
+	const std::string report = bestDir + "\\Report.wer";
+	FILE *f = fopen(report.c_str(), "rb");
+	if (f == nullptr)
+	{
+		ReleaseLog("NETDIAG WER report %s not readable (error %lu); not uploading it", report.c_str(), GetLastError());
+		return AsciiString::TheEmptyString;
+	}
+	fclose(f);
+	ReleaseLog("NETDIAG WER report %s added to the upload", report.c_str());
+	return AsciiString(report.c_str());
+}
+
 void NetDiag_CheckForCrashOnLaunch()
 {
 	static Bool s_done = FALSE;
@@ -697,6 +874,22 @@ void NetDiag_CheckForCrashOnLaunch()
 		// 2.1.0 and 2.1.1 shipped a stale GameNetworkingSockets.dll and no log line could tell.
 		logDllFingerprint("GameNetworkingSockets.dll");
 		logDllFingerprint("gamespy.dll");
+
+		// The installer points WER LocalDumps at a folder for our exe; make sure
+		// it exists so Windows can write a dump into it. Uploads nothing.
+		{
+			const AsciiString dumpFolder = localDumpFolder();
+			if (!dumpFolder.isEmpty())
+			{
+				char base[MAX_PATH] = {0};
+				if (ExpandEnvironmentStringsA("%LOCALAPPDATA%\\ZuluGO", base, MAX_PATH) != 0)
+					CreateDirectoryA(base, nullptr);
+				CreateDirectoryA(dumpFolder.str(), nullptr);
+				ReleaseLog("NETDIAG LocalDumps folder %s", dumpFolder.str());
+			}
+			else
+				ReleaseLog("NETDIAG LocalDumps not configured for %s", ownExeName().c_str());
+		}
 
 		// 1. A crash record the engine wrote (ReleaseCrash, or the crash
 		//    reporter's hook), newer than the last one we shipped.
@@ -746,6 +939,24 @@ void NetDiag_CheckForCrashOnLaunch()
 		{
 			s_unclean = TRUE;
 		}
+		// The seen file is rewritten every launch, so its old mtime is when the
+		// previous session started.
+		s_prevSessionStart = seenBefore ? seenTime - 60
+			: (s_prevLogTime != 0 ? s_prevLogTime - 60 : time(nullptr) - CRASH_RECORD_MAX_AGE_S);
+
+		// Test switch: die by fail-fast, skipping every in-process handler, so
+		// the next normal launch takes the prevabort path.
+		if (TheGlobalData->m_testFailFast)
+		{
+			typedef void (WINAPI *RaiseFailFastFn)(PEXCEPTION_RECORD, PCONTEXT, DWORD);
+			ReleaseLog("NETDIAG -testFailFast: raising a fail-fast exception now");
+			HMODULE k32 = GetModuleHandleA("kernel32.dll");
+			RaiseFailFastFn fn = k32 ? (RaiseFailFastFn)GetProcAddress(k32, "RaiseFailFastException") : nullptr;
+			if (fn != nullptr)
+				fn(nullptr, nullptr, 0);
+			else
+				ReleaseLog("NETDIAG -testFailFast: RaiseFailFastException not available");
+		}
 
 		if (!s_crashed && !s_unclean)
 		{
@@ -773,7 +984,16 @@ void NetDiag_CheckForCrashOnLaunch()
 	s_diagUploads.fetch_add(1);
 	// The crash comes after the previous log's last write; with no log, look back a day.
 	const time_t werSince = s_prevLogTime != 0 ? s_prevLogTime - 60 : time(nullptr) - CRASH_RECORD_MAX_AGE_S;
-	diagUpload(TheGlobalData->m_logsUrl.str(), seedLabel, playerId, TRUE, s_crashed, writePrevSessionWerEvents(werSince));
+	std::vector<AsciiString> extras, deletes;
+	extras.push_back(writePrevSessionWerEvents(werSince));
+	const AsciiString dumpPath = findPrevSessionDump(s_prevSessionStart);
+	if (!dumpPath.isEmpty())
+	{
+		extras.push_back(dumpPath);
+		deletes.push_back(dumpPath);
+	}
+	extras.push_back(findPrevSessionWerReport(s_prevSessionStart));
+	diagUpload(TheGlobalData->m_logsUrl.str(), seedLabel, playerId, TRUE, s_crashed, extras, deletes);
 	if (s_crashed)
 	{
 		FILE *f = fopen(markerPath.str(), "w");
