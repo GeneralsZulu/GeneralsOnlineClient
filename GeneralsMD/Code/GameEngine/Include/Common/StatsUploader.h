@@ -89,11 +89,23 @@ void StartMatchTelemetryUpload(const MatchTelemetryUpload& p);
 /// @param logsUrl Full URL of the /logs endpoint (empty disables)
 /// @param seedLabel X-Game-Seed value; header/path-sanitized internally
 /// @param playerId X-Player grouping id, sanitized the same way
-/// @param logFilePaths On-disk log files to ship (up to 8 are taken)
+/// @param logFilePaths On-disk log files to ship (up to 10 are taken)
 void StartDiagnosticLogUpload(const AsciiString& logsUrl,
                               const AsciiString& seedLabel,
                               const AsciiString& playerId,
                               const std::vector<AsciiString>& logFilePaths);
+
+/// Same as above, and also deletes files once the server has accepted them.
+/// Every path in `deleteAfterUpload` must also be in `logFilePaths`. Such a
+/// file is uploaded whole or not at all: if it is larger than the per-file
+/// upload cap it is skipped (truncating a binary would corrupt it). After its
+/// POST returns a 2xx status the worker deletes the file; on any other
+/// status or failure the file is kept. Files not listed are never deleted.
+void StartDiagnosticLogUpload(const AsciiString& logsUrl,
+                              const AsciiString& seedLabel,
+                              const AsciiString& playerId,
+                              const std::vector<AsciiString>& logFilePaths,
+                              const std::vector<AsciiString>& deleteAfterUpload);
 
 /// Upload gzip-compressed stats data to a REST endpoint via HTTP POST.
 /// Sends Content-Type: application/gzip with the X-Game-Seed header.

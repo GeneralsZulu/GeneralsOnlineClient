@@ -305,7 +305,7 @@ static void closeHttpRequest(WinInetSession *s)
 // telemetry passes the numeric game seed (see httpPostBytes); uploads that
 // have no match to key off - the coordinator connection-failure logs - pass
 // a bucket label instead. Best-effort; logs status to stdout.
-static void httpPostBytesSeedStr(const AsciiString& url,
+static DWORD httpPostBytesSeedStr(const AsciiString& url,
                                  const void *data,
                                  unsigned int dataLen,
                                  const char *contentType,
@@ -314,11 +314,11 @@ static void httpPostBytesSeedStr(const AsciiString& url,
                                  const char *logTag)
 {
 	if (data == nullptr || dataLen == 0)
-		return;
+		return 0;
 
 	WinInetSession s;
 	if (!openHttpRequest(url, "POST", nullptr, logTag, &s))
-		return;
+		return 0;
 	// A file body, and radarvan parses a replay before it answers.
 	setHttpTimeouts(&s, HTTP_TIMEOUT_CONNECT_MS, HTTP_TIMEOUT_TRANSFER_MS, HTTP_TIMEOUT_TRANSFER_MS);
 
@@ -337,11 +337,13 @@ static void httpPostBytesSeedStr(const AsciiString& url,
 	// with the next match's log upload (stdout is lost on players' machines).
 	// Safe from the telemetry worker thread: the log file is already open by
 	// match end and ReleaseLog is a single append+flush per call.
+	DWORD returnStatus = 0;
 	if (result)
 	{
 		DWORD statusCode = 0;
 		DWORD statusSize = sizeof(statusCode);
 		HttpQueryInfoA(s.hRequest, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &statusCode, &statusSize, nullptr);
+		returnStatus = statusCode;
 		printf("%s: %s -> %lu\n", logTag, url.str(), statusCode);
 		ReleaseLog("%s: %u bytes to %s -> %lu", logTag, dataLen, url.str(), statusCode);
 	}
@@ -353,6 +355,7 @@ static void httpPostBytesSeedStr(const AsciiString& url,
 	}
 
 	closeHttpRequest(&s);
+	return returnStatus;
 }
 
 // Numeric-seed form: every match-telemetry channel goes through here.
@@ -420,7 +423,7 @@ struct MultipartTextField
 // Issue an HTTP POST as multipart/form-data with one binary part plus any
 // number of text parts. Skips any text field whose value is empty so we
 // don't bake a sentinel into the form.
-static void httpPostMultipartFileSeedStr(const AsciiString& url,
+static DWORD httpPostMultipartFileSeedStr(const AsciiString& url,
                                          const char *fieldName,
                                          const char *filename,
                                          const void *data,
@@ -432,7 +435,7 @@ static void httpPostMultipartFileSeedStr(const AsciiString& url,
                                          const char *logTag)
 {
 	if (data == nullptr || dataLen == 0)
-		return;
+		return 0;
 
 	// Boundary: long enough that random collision with binary file bytes
 	// is negligible. Must not appear inside the file payload preceded by
@@ -471,13 +474,13 @@ static void httpPostMultipartFileSeedStr(const AsciiString& url,
 	int trailerLen = sprintf(trailer, "\r\n--%s--\r\n", boundary);
 
 	if (filePrefixLen <= 0 || trailerLen <= 0)
-		return;
+		return 0;
 
 	unsigned int textLen = (unsigned int)textBlock.getLength();
 	unsigned int bodyLen = textLen + (unsigned int)filePrefixLen + dataLen + (unsigned int)trailerLen;
 	char *body = (char *)malloc(bodyLen);
 	if (body == nullptr)
-		return;
+		return 0;
 	unsigned int pos = 0;
 	if (textLen > 0)
 	{
@@ -493,9 +496,10 @@ static void httpPostMultipartFileSeedStr(const AsciiString& url,
 	char contentType[128];
 	sprintf(contentType, "multipart/form-data; boundary=%s", boundary);
 
-	httpPostBytesSeedStr(url, body, bodyLen, contentType, extraHeaders, seedStr, logTag);
+	DWORD status = httpPostBytesSeedStr(url, body, bodyLen, contentType, extraHeaders, seedStr, logTag);
 
 	free(body);
+	return status;
 }
 
 // Numeric-seed form (match telemetry); see httpPostBytesSeedStr.
@@ -4134,6 +4138,7 @@ struct TelemetryLogBuf
 {
 	unsigned char *bytes;    // raw (ungzipped) log contents; the worker gzips it
 	unsigned int   len;
+	char           deletePath[MAX_PATH]; // non-empty: delete this file after a 2xx
 	char           name[64]; // basename for the multipart filename (".gz" appended)
 };
 
@@ -4160,7 +4165,7 @@ struct TelemetryJob
 	bool haveLogs;
 	char logsUrl[512];
 	char playerId[128];
-	TelemetryLogBuf logs[8];
+	TelemetryLogBuf logs[10];
 	unsigned int logCount;
 
 	bool haveMap;
@@ -4260,8 +4265,17 @@ static unsigned __stdcall telemetryThreadProc(void *arg)
 					nameBuf, gzLen, job->logs[i].len);
 				fflush(stdout);
 
-				httpPostMultipartFileSeedStr(AsciiString(job->logsUrl), "file", nameBuf, gz, gzLen,
+				const DWORD postStatus = httpPostMultipartFileSeedStr(AsciiString(job->logsUrl), "file", nameBuf, gz, gzLen,
 					nullptr, 0, playerHeader, seedStr, "Log upload");
+
+				if (postStatus >= 200 && postStatus <= 299 && job->logs[i].deletePath[0] != '\0')
+				{
+					if (DeleteFileA(job->logs[i].deletePath))
+						ReleaseLog("Log upload: deleted %s after upload", job->logs[i].deletePath);
+					else
+						ReleaseLog("Log upload: could not delete %s after upload (error %lu)",
+							job->logs[i].deletePath, GetLastError());
+				}
 
 				free(gz);
 			}
@@ -4398,6 +4412,16 @@ void StartDiagnosticLogUpload(const AsciiString& logsUrl,
                               const AsciiString& playerId,
                               const std::vector<AsciiString>& logFilePaths)
 {
+	std::vector<AsciiString> noDeletes;
+	StartDiagnosticLogUpload(logsUrl, seedLabel, playerId, logFilePaths, noDeletes);
+}
+
+void StartDiagnosticLogUpload(const AsciiString& logsUrl,
+                              const AsciiString& seedLabel,
+                              const AsciiString& playerId,
+                              const std::vector<AsciiString>& logFilePaths,
+                              const std::vector<AsciiString>& deleteAfterUpload)
+{
 	if (logsUrl.isEmpty() || seedLabel.isEmpty() || logFilePaths.empty())
 		return;
 
@@ -4423,6 +4447,27 @@ void StartDiagnosticLogUpload(const AsciiString& logsUrl,
 		if (logFilePaths[i].isEmpty())
 			continue;
 
+		// A file marked for deletion is sent whole or not at all: truncating a
+		// binary would corrupt it.
+		Bool deleteIt = FALSE;
+		size_t di;
+		for (di = 0; di < deleteAfterUpload.size(); ++di)
+		{
+			if (deleteAfterUpload[di] == logFilePaths[i])
+			{
+				deleteIt = TRUE;
+				break;
+			}
+		}
+		if (deleteIt)
+		{
+			WIN32_FILE_ATTRIBUTE_DATA fad;
+			if (!GetFileAttributesExA(logFilePaths[i].str(), GetFileExInfoStandard, &fad))
+				continue;
+			if (fad.nFileSizeHigh != 0 || fad.nFileSizeLow > LOG_UPLOAD_MAX_BYTES)
+				continue;
+		}
+
 		unsigned char *b = nullptr;
 		unsigned int n = 0;
 		if (!readLogFileTail(logFilePaths[i].str(), LOG_UPLOAD_MAX_BYTES, &b, &n))
@@ -4431,6 +4476,8 @@ void StartDiagnosticLogUpload(const AsciiString& logsUrl,
 		TelemetryLogBuf *slot = &job->logs[job->logCount];
 		slot->bytes = b;
 		slot->len = n;
+		if (deleteIt)
+			copyCStr(slot->deletePath, sizeof(slot->deletePath), logFilePaths[i].str());
 		sanitizeMultipartFilename(logFilePaths[i].str(), slot->name, sizeof(slot->name));
 		++job->logCount;
 	}

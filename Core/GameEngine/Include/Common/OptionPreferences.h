@@ -141,4 +141,6 @@ public:
 	Bool getObserverNotificationSpecialPowerPurchase(void);
 	Bool getObserverNotificationMilestone(void);
 	Bool getObserverNotificationBuildingLost(void);
-	Bool getObserverNotificationUpgradeStarted(void);};
+	Bool getObserverNotificationUpgradeStarted(void);
+	Bool getObserverNotificationUnitStarted(void);
+};

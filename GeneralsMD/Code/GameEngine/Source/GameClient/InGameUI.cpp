@@ -1037,6 +1037,7 @@ InGameUI::InGameUI()
 	Int i;
 
 
+	memset(m_observerFirstUnitStarted, 0, sizeof(m_observerFirstUnitStarted));
 	m_inputEnabled = true;
 	m_isDragSelecting = false;
 	m_nextMoveHint = 0;
@@ -2320,6 +2321,7 @@ void InGameUI::reset()
 	m_observerStatsHidden = false;
 	m_observerNotifications.clear();
 	m_observerMilestones.clear();
+	memset(m_observerFirstUnitStarted, 0, sizeof(m_observerFirstUnitStarted));
 
 	m_tooltipsDisabledUntil = 0;
 
@@ -6656,6 +6658,77 @@ void InGameUI::notifyUpgradeStarted(Player* player, const UpgradeTemplate* upgra
 
 	UnicodeString msg;
 	msg.format(L"%ls started %ls, ready in %d:%02d", player->getPlayerDisplayName().str(), label, secs / 60, secs % 60);
+	addObserverNotificationRaw(msg, player->getPlayerColor());
+}
+
+void InGameUI::notifyUnitStarted(Player* player, const ThingTemplate* unit, Int framesToBuild)
+{
+	if (!player || !unit)
+		return;
+	if (!TheGlobalData || !TheGlobalData->m_observerNotificationUnitStarted)
+		return;
+	if (!obsIsLocalObserver())
+		return;
+	if (!player->isPlayerActive() || player->isPlayerObserver())
+		return;
+
+	Int secs = (framesToBuild - 1 + LOGICFRAMES_PER_SECOND - 1) / LOGICFRAMES_PER_SECOND;
+	if (secs < 0)
+		secs = 0;
+
+	UnicodeString msg;
+	if (unit->isKindOf(KINDOF_HERO))
+	{
+		UnicodeString label = unit->getDisplayName();
+		if (label.isEmpty())
+			label = L"a hero";
+		msg.format(L"%ls started %ls, ready in %d:%02d", player->getPlayerDisplayName().str(), label.str(), secs / 60, secs % 60);
+		addObserverNotificationRaw(msg, player->getPlayerColor());
+		return;
+	}
+
+	struct Entry {
+		const char* key;
+		const wchar_t* label;
+		UnsignedInt bit;
+	};
+	static const Entry table[] = {
+		{"ChinaVehicleNukeLauncher",	L"Nuke Cannon",		1 << 0},
+		{"ChinaTankOverlord",			L"Overlord",		1 << 1},
+		{"ChinaTankEmperor",			L"Emperor Overlord",	1 << 5},
+		{"GLAVehicleScudLauncher",		L"SCUD Launcher",	1 << 2},
+		{"AmericaJetAurora",			L"Aurora",			1 << 3},
+		{"GLAVehicleRocketBuggy",		L"Rocket Buggy",	1 << 4},
+	};
+
+	// Match the key exactly or as a "_<key>" suffix (general variants), without allocating
+	const Entry* found = nullptr;
+	const AsciiString& name = unit->getName();
+	const char* nameStr = name.str();
+	size_t nameLen = strlen(nameStr);
+	size_t i;
+	for (i = 0; i < sizeof(table) / sizeof(table[0]); ++i)
+	{
+		size_t keyLen = strlen(table[i].key);
+		if (nameLen < keyLen || strcmp(nameStr + nameLen - keyLen, table[i].key) != 0)
+			continue;
+		if (nameLen == keyLen || nameStr[nameLen - keyLen - 1] == '_')
+		{
+			found = &table[i];
+			break;
+		}
+	}
+	if (!found)
+		return;
+
+	Int idx = player->getPlayerIndex();
+	if (idx < 0 || idx >= MAX_PLAYER_COUNT)
+		return;
+	if (m_observerFirstUnitStarted[idx] & found->bit)
+		return;
+	m_observerFirstUnitStarted[idx] |= found->bit;
+
+	msg.format(L"%ls started their first %ls, ready in %d:%02d", player->getPlayerDisplayName().str(), found->label, secs / 60, secs % 60);
 	addObserverNotificationRaw(msg, player->getPlayerColor());
 }
 

@@ -641,6 +641,7 @@ public:
   void notifySpecialPowerUsed(Player* player, const SpecialPowerTemplate* powerTemplate);
   void notifyKeyBuildingDestroyed(const Object* building);
   void notifyUpgradeStarted(Player* player, const UpgradeTemplate* upgrade, Int framesToBuild);
+  void notifyUnitStarted(Player* player, const ThingTemplate* unit, Int framesToBuild);
   void refreshObserverNotificationResources(void);
   Bool m_observerNotificationsHidden;   // hide/show observer notifications
 
@@ -901,6 +902,7 @@ protected:
 	// Observer notifications
 	std::vector<ObserverNotification> m_observerNotifications;
 	std::vector<ObserverMilestone> m_observerMilestones;
+	UnsignedInt m_observerFirstUnitStarted[MAX_PLAYER_COUNT];
 	DisplayString* m_observerNotificationString;
 	Int m_observerNotificationPointSize;
 

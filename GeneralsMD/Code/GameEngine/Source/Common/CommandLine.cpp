@@ -479,6 +479,14 @@ Int parseLogsUrl(char *args[], int num)
 	return 1;
 }
 
+// -testFailFast: after the launch check, die by RaiseFailFastException so the
+// next launch exercises the crash dump upload. Not part of game logic.
+Int parseTestFailFast(char *args[], int num)
+{
+	TheWritableGlobalData->m_testFailFast = TRUE;
+	return 1;
+}
+
 // -crashUrl <url>: where crash reports go (see GlobalData::m_crashUrl), for
 // pointing a test client at a local receiver.
 Int parseCrashUrl(char *args[], int num)
@@ -1565,6 +1573,7 @@ static CommandLineParam paramsForStartup[] =
 	// Override the client log-upload endpoint (GameData.ini LogsUrl).
 	{ "-logsUrl", parseLogsUrl },
 	{ "-crashUrl", parseCrashUrl },
+	{ "-testFailFast", parseTestFailFast },
 
 	// Path to a JSON-lines result log for batch replay simulation. Each replay
 	// appends one line with its verdict (OK / OK_RETAIL_UNCHECKED / DESYNC /

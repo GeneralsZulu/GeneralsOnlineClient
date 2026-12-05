@@ -145,6 +145,9 @@ public:
 	// URL to POST per-match client debug logs (gzip'd, multipart) after a game.
 	AsciiString m_logsUrl;
 
+	// -testFailFast: raise a fail-fast exception at the launch check (test only).
+	Bool m_testFailFast;
+
 	// Crash reports (sentry-native envelopes) go here: <base>/crash/<project>,
 	// turned into a DSN with the cncstats client key at Sentry init. Empty
 	// disables crash reporting.
@@ -529,6 +532,7 @@ public:
 	Bool m_observerNotificationMilestone;
 	Bool m_observerNotificationBuildingLost;
 	Bool m_observerNotificationUpgradeStarted;
+	Bool m_observerNotificationUnitStarted;
 	Real m_shakeSubtleIntensity;			///< Intensity for shaking a camera with SHAKE_SUBTLE
 	Real m_shakeNormalIntensity;			///< Intensity for shaking a camera with SHAKE_NORMAL
 	Real m_shakeStrongIntensity;			///< Intensity for shaking a camera with SHAKE_STRONG

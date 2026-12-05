@@ -138,6 +138,22 @@ match logs instead of running a Sentry server.
   `ReleaseLog.cleanexit` marker, which `NetDiag_NoteCleanShutdown` leaves
   at an orderly exit. A record older than a day at the first launch that
   sees it is not shipped.
+- **Fail-fast crashes (WER LocalDumps).** Heap corruption (0xC0000374) and
+  other fail-fast exits kill the process before any in-process handler runs.
+  The installer writes `HKLM\SOFTWARE\Microsoft\Windows\Windows Error
+  Reporting\LocalDumps\ZuluGO.exe` (`DumpType` 1, `DumpCount` 2, `DumpFolder`
+  REG_EXPAND_SZ `%LOCALAPPDATA%\ZuluGO\CrashDumps`) in the 64-bit registry
+  view, the only one WER reads; only our exe has a key. On the first launch
+  check, `NetDiag_CheckForCrashOnLaunch` creates `DumpFolder`. When the
+  previous session crashed or died uncleanly, the prevabort/crash upload also
+  carries the newest `.dmp` written since the previous session started (cap
+  4 MB, larger is left on disk and logged; deleted only after a 2xx) and the
+  newest `Report.wer` from the `AppCrash_ZuluGO.exe_*` WER report folders
+  (left in place). Test it with `-testFailFast`, which raises
+  `RaiseFailFastException` at the end of the first launch check; the next
+  normal launch takes the prevabort path. Privacy: minidump only, never a
+  full dump; dumps stay on the server and are not attached to tickets.
+  Confirm cncstats keeps the `<name>.dmp.gz` and `Report.wer.gz` parts.
 - **Route telemetry.** The connect-time `GO mesh: [...] connected flags=`
   line is the route when the link came up; `GO route: user N RELAYED|direct
   ping= quality=` is logged whenever a live link's route changes (first

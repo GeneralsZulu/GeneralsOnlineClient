@@ -688,6 +688,7 @@ GlobalData::GlobalData()
 	m_exportStats = TRUE;
 	m_statsUrl = "https://cncstats.computersrfun.org/stats";
 	m_logsUrl = "https://cncstats.computersrfun.org/logs";
+	m_testFailFast = FALSE;
 	m_crashUrl = "https://cncstats.computersrfun.org/crash/1";
 	m_replayUrl = "https://www.radarvan.com/api/upload_replay";
 	m_mapCheckUrl = "https://cncstats.computersrfun.org/map_exists";
@@ -1036,6 +1037,7 @@ GlobalData::GlobalData()
 	m_observerNotificationMilestone = TRUE;
 	m_observerNotificationBuildingLost = TRUE;
 	m_observerNotificationUpgradeStarted = TRUE;
+	m_observerNotificationUnitStarted = TRUE;
 
 	m_showMoneyPerMinute = FALSE;
 	m_allowMoneyPerMinuteForPlayer = FALSE;
@@ -1359,6 +1361,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_observerNotificationMilestone = optionPref.getObserverNotificationMilestone();
 	TheWritableGlobalData->m_observerNotificationBuildingLost = optionPref.getObserverNotificationBuildingLost();
 	TheWritableGlobalData->m_observerNotificationUpgradeStarted = optionPref.getObserverNotificationUpgradeStarted();
+	TheWritableGlobalData->m_observerNotificationUnitStarted = optionPref.getObserverNotificationUnitStarted();
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 
 #if !defined(GENERALS_ONLINE_DISABLE_TEXTURE_FILTERING_AND_AA)
