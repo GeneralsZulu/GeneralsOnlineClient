@@ -1105,7 +1105,14 @@ Int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 		// TheSuperHackers @refactor The instance mutex now lives in its own class.
 
-		if (!rts::ClientInstance::initialize())
+		// A renderer fallback relaunch starts while the previous process is still exiting: wait for its instance mutex.
+		Bool instanceOk = rts::ClientInstance::initialize();
+		for (Int wait = 0; !instanceOk && wait < 50 && strstr(GetCommandLineA(), "-rendererRelaunch") != nullptr; ++wait)
+		{
+			Sleep(100);
+			instanceOk = rts::ClientInstance::initialize();
+		}
+		if (!instanceOk)
 		{
 			HWND ccwindow = FindWindow(rts::ClientInstance::getFirstInstanceName(), nullptr);
 			if (ccwindow)
