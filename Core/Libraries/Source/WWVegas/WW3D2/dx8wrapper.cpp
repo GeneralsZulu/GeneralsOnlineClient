@@ -248,9 +248,86 @@ static bool HasVulkan13Gpu(unsigned int &loaderVersion)
 	FreeLibrary(vk);
 	return found;
 }
-// Set once DXVK has failed to create the D3D interface or device; later inits use dxwrapper and the system d3d8.
-static bool DXVKFailed = false;
+// Renderer tiers, tried in order: 0 DXVK (Vulkan), 1 dxwrapper (D3D9 shim), 2 the system d3d8 alone (what stock GO uses).
+// DXVK to dxwrapper falls back within the run. dxwrapper hooks the system d3d8 in memory, so the step to tier 2 (and any
+// crash, e.g. DXVK's abort() with no usable adapter) is taken on the next launch: the tier being tried is written to
+// %LOCALAPPDATA%\ZuluGO\renderer.txt as pending and marked ok once a device exists; a launch that finds it still
+// pending starts one tier lower. The record is keyed to the exe's write time, so an update starts again from tier 0.
+static int RendererTier = -1;	// lowest tier this run may use
+static int ActiveTier = -1;		// tier of the loaded d3d8
 static bool UsingDXVK = false;
+static bool RendererTierSaved = false;
+
+static bool RendererStatePath(char *path)
+{
+	DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", path, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH) return false;
+	strlcat(path, "\\ZuluGO", MAX_PATH);
+	CreateDirectoryA(path, nullptr);
+	strlcat(path, "\\renderer.txt", MAX_PATH);
+	return true;
+}
+
+static unsigned long long ExeStamp()
+{
+	char exe[MAX_PATH];
+	WIN32_FILE_ATTRIBUTE_DATA a;
+	if (GetModuleFileNameA(nullptr, exe, MAX_PATH) == 0 || !GetFileAttributesExA(exe, GetFileExInfoStandard, &a)) return 0;
+	return ((unsigned long long)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+}
+
+static void LoadRendererTier()
+{
+	RendererTier = 0;
+	char path[MAX_PATH];
+	if (!RendererStatePath(path)) return;
+	FILE *f = fopen(path, "r");
+	if (f == nullptr) return;
+	unsigned long long stamp = 0;
+	char state[16] = {};
+	int tier = 0;
+	if (fscanf(f, "%llu %15s %d", &stamp, state, &tier) == 3 && stamp == ExeStamp() && tier >= 0 && tier <= 2) {
+		if (strcmp(state, "ok") == 0) RendererTier = tier;
+		else if (strcmp(state, "pending") == 0) RendererTier = tier < 2 ? tier + 1 : 2;
+	}
+	fclose(f);
+	WWDEBUG_SAY(("Renderer state %s %d: starting at tier %d", state, tier, RendererTier));
+}
+
+static void SaveRendererTier(const char *state, int tier)
+{
+	char path[MAX_PATH];
+	if (!RendererStatePath(path)) return;
+	FILE *f = fopen(path, "w");
+	if (f == nullptr) return;
+	fprintf(f, "%llu %s %d\n", ExeStamp(), state, tier);
+	fflush(f);
+	fclose(f);
+}
+
+// Called just before the game gives up on graphics ("upgrade to DirectX 8.1"). If a lower renderer tier is left, the
+// pending record already makes the next launch use it, so start that launch now instead of showing the error.
+// Bounded: each relaunch moves down one tier and tier 2 never relaunches.
+void DX8Wrapper_RelaunchForRendererFallback()
+{
+	if (RendererTierSaved || ActiveTier < 0 || ActiveTier >= 2) return;
+	char exe[MAX_PATH];
+	if (GetModuleFileNameA(nullptr, exe, MAX_PATH) == 0) return;
+	const char *args = GetCommandLineA();
+	// skip argv[0], quoted or not
+	if (*args == '"') { ++args; while (*args && *args != '"') ++args; if (*args) ++args; }
+	else { while (*args && *args != ' ' && *args != '\t') ++args; }
+	static char cmd[4096];
+	snprintf(cmd, sizeof(cmd), "\"%s\"%s%s", exe, args, strstr(args, "-rendererRelaunch") ? "" : " -rendererRelaunch");
+	STARTUPINFOA si = { sizeof(si) };
+	PROCESS_INFORMATION pi = {};
+	WWDEBUG_SAY(("Renderer tier %d failed, relaunching: %s", ActiveTier, cmd));
+	if (CreateProcessA(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		TerminateProcess(GetCurrentProcess(), 0); // quick exit frees the instance mutex; nothing to save this early
+	}
+}
 #endif
 HINSTANCE D3D8Lib = nullptr;
 
@@ -375,7 +452,8 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
         strlcat(dxvkPath, "d3d8.dll", MAX_PATH);
         D3D8Lib = nullptr;
         UsingDXVK = false;
-        if (!DXVKFailed && n > 0 && GetFileAttributesA(dxvkPath) != INVALID_FILE_ATTRIBUTES) {
+        if (RendererTier < 0) LoadRendererTier();
+        if (RendererTier == 0 && n > 0 && GetFileAttributesA(dxvkPath) != INVALID_FILE_ATTRIBUTES) {
             char conf[MAX_PATH];
             strlcpy(conf, dxvkDir, MAX_PATH);
             strlcat(conf, "dxvk.conf", MAX_PATH);
@@ -410,10 +488,13 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
             }
             WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "skipped (no Vulkan 1.3 GPU or load failed)", dxvkPath));
         }
+        ActiveTier = UsingDXVK ? 0 : 2;
         if (D3D8Lib == nullptr) {
-            LoadLibrary("dxwrapper_go.dll");
+            if (RendererTier <= 1 && LoadLibrary("dxwrapper_go.dll") != nullptr) ActiveTier = 1;
             D3D8Lib = LoadLibraryEx("D3D8.DLL", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); // dont load the local hooked d3d8
         }
+        WWDEBUG_SAY(("Renderer tier %d (lowest allowed %d)", ActiveTier, RendererTier));
+        if (!RendererTierSaved) SaveRendererTier("pending", ActiveTier);
 #else
         D3D8Lib = LoadLibrary("D3D8.DLL");
 #endif
@@ -427,7 +508,7 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
 #if defined(GENERALS_ONLINE)
 			if (UsingDXVK) {
 				WWDEBUG_SAY(("DXVK d3d8 has no Direct3DCreate8, falling back to dxwrapper"));
-				DXVKFailed = true;
+				RendererTier = 1;
 				return Init(hwnd, lite);
 			}
 #endif
@@ -450,7 +531,7 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
 #if defined(GENERALS_ONLINE)
 			if (UsingDXVK) {
 				WWDEBUG_SAY(("DXVK Direct3DCreate8 failed, falling back to dxwrapper"));
-				DXVKFailed = true;
+				RendererTier = 1;
 				return Init(hwnd, lite);
 			}
 #endif
@@ -738,6 +819,12 @@ bool DX8Wrapper::Create_Device()
 	** Initialize all subsystems
 	*/
 	Do_Onetime_Device_Dependent_Inits();
+#if defined(GENERALS_ONLINE)
+	if (!RendererTierSaved) {
+		SaveRendererTier("ok", ActiveTier);
+		RendererTierSaved = true;
+	}
+#endif
 	return true;
 }
 
@@ -1322,7 +1409,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		int retryBits = BitDepth;
 		int retryWindowed = IsWindowed ? 1 : 0;
 		Shutdown();
-		DXVKFailed = true;
+		RendererTier = 1;
 		if (!Init(_Hwnd, false))
 			return false;
 		if (retryDev >= _RenderDeviceNameTable.Count())
