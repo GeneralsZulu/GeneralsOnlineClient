@@ -248,6 +248,9 @@ static bool HasVulkan13Gpu(unsigned int &loaderVersion)
 	FreeLibrary(vk);
 	return found;
 }
+// Set once DXVK has failed to create the D3D interface or device; later inits use dxwrapper and the system d3d8.
+static bool DXVKFailed = false;
+static bool UsingDXVK = false;
 #endif
 HINSTANCE D3D8Lib = nullptr;
 
@@ -371,7 +374,8 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
         strlcpy(dxvkPath, dxvkDir, MAX_PATH);
         strlcat(dxvkPath, "d3d8.dll", MAX_PATH);
         D3D8Lib = nullptr;
-        if (n > 0 && GetFileAttributesA(dxvkPath) != INVALID_FILE_ATTRIBUTES) {
+        UsingDXVK = false;
+        if (!DXVKFailed && n > 0 && GetFileAttributesA(dxvkPath) != INVALID_FILE_ATTRIBUTES) {
             char conf[MAX_PATH];
             strlcpy(conf, dxvkDir, MAX_PATH);
             strlcat(conf, "dxvk.conf", MAX_PATH);
@@ -402,6 +406,7 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
                     WWDEBUG_SAY(("ReShade layer enabled: %s", reshadeDir));
                 }
                 D3D8Lib = LoadLibraryExA(dxvkPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                UsingDXVK = D3D8Lib != nullptr;
             }
             WWDEBUG_SAY(("DXVK d3d8 %s: %s", D3D8Lib ? "loaded" : "skipped (no Vulkan 1.3 GPU or load failed)", dxvkPath));
         }
@@ -419,6 +424,13 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
 		if (Direct3DCreate8Ptr == nullptr)
 		{
 			Shutdown();
+#if defined(GENERALS_ONLINE)
+			if (UsingDXVK) {
+				WWDEBUG_SAY(("DXVK d3d8 has no Direct3DCreate8, falling back to dxwrapper"));
+				DXVKFailed = true;
+				return Init(hwnd, lite);
+			}
+#endif
 			return false;
 		}
 
@@ -435,6 +447,13 @@ bool DX8Wrapper::Init(void* hwnd, bool lite)
 		}
 		if (D3DInterface == nullptr) {
 			Shutdown();
+#if defined(GENERALS_ONLINE)
+			if (UsingDXVK) {
+				WWDEBUG_SAY(("DXVK Direct3DCreate8 failed, falling back to dxwrapper"));
+				DXVKFailed = true;
+				return Init(hwnd, lite);
+			}
+#endif
 			return(false);
 		}
 		IsInitted = true;
@@ -1291,6 +1310,26 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	}
 	else
 		ret = Create_Device();
+
+#if defined(GENERALS_ONLINE)
+	// The Vulkan probe can pass on a GPU where DXVK still cannot create a device (missing core features,
+	// hybrid laptops). Reinit on dxwrapper and the system d3d8 and try again, instead of failing the game.
+	if (!ret && !reset_device && UsingDXVK) {
+		WWDEBUG_SAY(("DXVK CreateDevice failed, falling back to dxwrapper"));
+		int retryDev = CurRenderDevice;
+		int retryWidth = ResolutionWidth;
+		int retryHeight = ResolutionHeight;
+		int retryBits = BitDepth;
+		int retryWindowed = IsWindowed ? 1 : 0;
+		Shutdown();
+		DXVKFailed = true;
+		if (!Init(_Hwnd, false))
+			return false;
+		if (retryDev >= _RenderDeviceNameTable.Count())
+			retryDev = 0;
+		return Set_Render_Device(retryDev, retryWidth, retryHeight, retryBits, retryWindowed, resize_window, false, restore_assets);
+	}
+#endif
 
 	WWDEBUG_SAY(("Reset/Create_Device done, reset_device=%d, restore_assets=%d", reset_device, restore_assets));
 
