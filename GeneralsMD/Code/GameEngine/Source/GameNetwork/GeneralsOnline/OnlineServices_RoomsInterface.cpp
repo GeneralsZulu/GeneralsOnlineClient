@@ -11,6 +11,7 @@
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "Common/ReleaseLog.h"
 #include "GameNetwork/GeneralsOnline/NetworkSelfTest.h"
+#include "GameNetwork/GeneralsOnline/LobbyMapPlan.h"
 
 // one clock for every websocket timestamp; utc_clock also loads the time zone database on MSVC
 static int64_t NowMs()
@@ -1360,6 +1361,17 @@ CURLcode WebSocket::RecvOne()
 
 										if (bParsed)
 										{
+											// Draw Plan messages are hidden lobby chat: never shown, never logged.
+											if (LobbyMapPlan::IsPlanMessage(chatData.message))
+											{
+												NGMP_OnlineServices_AuthInterface* pAuthInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_AuthInterface>();
+												if (pAuthInterface == nullptr || chatData.user_id != pAuthInterface->GetUserID())
+												{
+													GetLobbyMapPlan().OnRemoteMessage(chatData.user_id, chatData.message);
+												}
+												break;
+											}
+
 											UnicodeString unicodeStr(from_utf8(chatData.message).c_str());
 
 											NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
