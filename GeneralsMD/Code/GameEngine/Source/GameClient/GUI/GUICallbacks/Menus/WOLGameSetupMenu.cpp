@@ -2856,7 +2856,8 @@ static void wolPlanDrawStrokes(const ICoord2D &ul, const ICoord2D &lr, Real line
 
 	Int w = lr.x - ul.x;
 	Int h = lr.y - ul.y;
-	Int dot = (Int)lineWidth;
+	// A stroke of one point (a click) is drawn as a small square so it stays visible.
+	Int dot = (Int)lineWidth * 2 + 1;
 	size_t i;
 	size_t k;
 	for (i = 0; i < strokes.size(); ++i)
@@ -2971,14 +2972,12 @@ static void wolPlanSetOpen(Bool open)
 	}
 }
 
-// Mouse position to normalized 0..999 inside the drawn map rect. The screen point is clamped too.
-static Bool wolPlanMouseToMap(GameWindow *win, UnsignedInt mouse, Int *nx, Int *ny, ICoord2D *screen)
+// Screen position to normalized 0..999 inside the drawn map rect. The screen point is clamped too.
+static Bool wolPlanScreenToMap(GameWindow *win, Int x, Int y, Int *nx, Int *ny, ICoord2D *screen)
 {
 	ICoord2D ul, lr;
 	if (!wolPlanMapRect(win, &ul, &lr))
 		return FALSE;
-	Int x = LOLONGTOSHORT(mouse);
-	Int y = HILONGTOSHORT(mouse);
 	if (x < ul.x) x = ul.x;
 	if (x > lr.x) x = lr.x;
 	if (y < ul.y) y = ul.y;
@@ -2990,6 +2989,28 @@ static Bool wolPlanMouseToMap(GameWindow *win, UnsignedInt mouse, Int *nx, Int *
 	return TRUE;
 }
 
+static Bool wolPlanMouseToMap(GameWindow *win, UnsignedInt mouse, Int *nx, Int *ny, ICoord2D *screen)
+{
+	return wolPlanScreenToMap(win, LOLONGTOSHORT(mouse), HILONGTOSHORT(mouse), nx, ny, screen);
+}
+
+// Record a point of the active stroke once the cursor moved 3 screen pixels from the last one.
+static void wolPlanTrackPoint(GameWindow *win, Int x, Int y)
+{
+	LobbyMapPlan &plan = GetLobbyMapPlan();
+	Int nx, ny;
+	ICoord2D pt;
+	if (!plan.IsDrawingLocal() || !wolPlanScreenToMap(win, x, y, &nx, &ny, &pt))
+		return;
+	Int dx = pt.x - s_planLastPt.x;
+	Int dy = pt.y - s_planLastPt.y;
+	if (dx * dx + dy * dy >= 3 * 3)
+	{
+		plan.AddLocalPoint(nx, ny);
+		s_planLastPt = pt;
+	}
+}
+
 static WindowMsgHandledType wolPlanMapInput(GameWindow *window, UnsignedInt msg,
 																						WindowMsgData mData1, WindowMsgData mData2)
 {
@@ -2999,6 +3020,7 @@ static WindowMsgHandledType wolPlanMapInput(GameWindow *window, UnsignedInt msg,
 	switch (msg)
 	{
 		case GWM_LEFT_DOWN:
+		case GWM_LEFT_DOUBLE_CLICK: // a quick second press starts a stroke too
 			if (wolPlanMouseToMap(window, mData1, &nx, &ny, &pt))
 			{
 				plan.BeginLocalStroke(nx, ny);
@@ -3007,16 +3029,7 @@ static WindowMsgHandledType wolPlanMapInput(GameWindow *window, UnsignedInt msg,
 			return MSG_HANDLED;
 
 		case GWM_LEFT_DRAG:
-			if (plan.IsDrawingLocal() && wolPlanMouseToMap(window, mData1, &nx, &ny, &pt))
-			{
-				Int dx = pt.x - s_planLastPt.x;
-				Int dy = pt.y - s_planLastPt.y;
-				if (dx * dx + dy * dy >= 3 * 3) // record a point only after 3 screen pixels of movement
-				{
-					plan.AddLocalPoint(nx, ny);
-					s_planLastPt = pt;
-				}
-			}
+			wolPlanTrackPoint(window, LOLONGTOSHORT(mData1), HILONGTOSHORT(mData1));
 			return MSG_HANDLED;
 
 		case GWM_LEFT_UP:
@@ -3033,7 +3046,7 @@ static WindowMsgHandledType wolPlanMapInput(GameWindow *window, UnsignedInt msg,
 			return MSG_HANDLED;
 
 		case GWM_RIGHT_DOWN:
-		case GWM_LEFT_DOUBLE_CLICK:
+		case GWM_RIGHT_DOUBLE_CLICK:
 			return MSG_HANDLED;
 	}
 	return MSG_IGNORED;
@@ -3276,9 +3289,20 @@ static void wolPlanUpdate()
 
 	UnsignedInt now = timeGetTime();
 
-	// A drag that ended outside the map never delivers GWM_LEFT_UP.
-	if (plan.IsDrawingLocal() && TheMouse != NULL && TheMouse->getMouseStatus()->leftState == MBS_Up)
-		plan.EndLocalStroke();
+	if (plan.IsDrawingLocal() && TheMouse != NULL)
+	{
+		const MouseIO *mouse = TheMouse->getMouseStatus();
+		if (mouse->leftState == MBS_Up || !s_planOpen || planMapWin == NULL)
+		{
+			// A drag that ended outside the map never delivers GWM_LEFT_UP.
+			plan.EndLocalStroke();
+		}
+		else
+		{
+			// Follow the held cursor every frame too: drag messages are not sent after a double click.
+			wolPlanTrackPoint(planMapWin, mouse->pos.x, mouse->pos.y);
+		}
+	}
 
 	// Members who left the lobby lose their lines.
 	if (now - s_planLastPruneMs > 500)

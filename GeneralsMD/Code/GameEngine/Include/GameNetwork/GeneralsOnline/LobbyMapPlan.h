@@ -57,7 +57,10 @@ public:
 	// Clears every stroke, the stroke in progress and the outgoing queue.
 	void Reset();
 
+	// True for "~ZDP1 ..." and for the relayed form "[Sender] ~ZDP1 ...".
 	static bool IsPlanMessage(const std::string& utf8);
+	// Offset of the "~ZDP1 " prefix inside a (possibly relayed) chat text, or std::string::npos.
+	static size_t FindPlanPayload(const std::string& utf8);
 	// Pure parser (no state). Returns false for anything malformed.
 	static bool ParseMessage(const std::string& utf8, LobbyMapPlanParsed& out);
 	// Serializers. Output is always <= MAX_MESSAGE_CHARS characters.

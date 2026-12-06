@@ -34,9 +34,23 @@ void LobbyMapPlan::Reset()
 	m_queueOverflowLogged = false;
 }
 
+// The lobby server relays chat text as "[DisplayName] text", so the prefix is either at the very
+// start or right after the leading bracketed sender tag. Returns the offset of the prefix, or npos.
+size_t LobbyMapPlan::FindPlanPayload(const std::string& utf8)
+{
+	if (utf8.size() >= kPlanPrefixLen && utf8.compare(0, kPlanPrefixLen, kPlanPrefix) == 0)
+		return 0;
+	if (utf8.empty() || utf8[0] != '[')
+		return std::string::npos;
+	size_t at = utf8.find("] ~ZDP1 ");
+	if (at == std::string::npos)
+		return std::string::npos;
+	return at + 2;
+}
+
 bool LobbyMapPlan::IsPlanMessage(const std::string& utf8)
 {
-	return utf8.size() >= kPlanPrefixLen && utf8.compare(0, kPlanPrefixLen, kPlanPrefix) == 0;
+	return FindPlanPayload(utf8) != std::string::npos;
 }
 
 static bool planAllDigits(const std::string& s, size_t begin, size_t end)
@@ -55,7 +69,7 @@ static bool planAllDigits(const std::string& s, size_t begin, size_t end)
 bool LobbyMapPlan::ParseMessage(const std::string& utf8, LobbyMapPlanParsed& out)
 {
 	out = LobbyMapPlanParsed();
-	if (!IsPlanMessage(utf8) || utf8.size() > 512)
+	if (utf8.size() < kPlanPrefixLen || utf8.compare(0, kPlanPrefixLen, kPlanPrefix) != 0 || utf8.size() > 512)
 		return false;
 
 	// Split the rest on single spaces; an empty field is malformed.
@@ -183,8 +197,11 @@ void LobbyMapPlan::OnRemoteMessage(int64_t userID, const std::string& utf8)
 	if (!m_haveMap || userID == GetLocalUserID())
 		return;
 
+	size_t at = FindPlanPayload(utf8);
+	if (at == std::string::npos)
+		return;
 	LobbyMapPlanParsed msg;
-	if (!ParseMessage(utf8, msg))
+	if (!ParseMessage(at == 0 ? utf8 : utf8.substr(at), msg))
 		return;
 	if (msg.mapCRC != m_mapCRC)
 		return;
