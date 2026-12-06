@@ -436,3 +436,6 @@ std::string GetVolumeSerial() {
     }
     return "";
 }
+
+// Draw Plan module is compiled as part of this unit.
+#include "LobbyMapPlan.cpp"
