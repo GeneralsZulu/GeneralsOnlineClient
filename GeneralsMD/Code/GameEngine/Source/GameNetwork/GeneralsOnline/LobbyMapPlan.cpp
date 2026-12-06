@@ -1,5 +1,7 @@
 // Lobby map plan ("Draw Plan"). See LobbyMapPlan.h. Pure client UI state: no game logic, CRC or replay code.
 
+#include "GameNetwork/GeneralsOnline/NGMP_include.h"
+#include "GameNetwork/GeneralsOnline/OnlineServices_LobbyInterface.h"
 #include "GameNetwork/GeneralsOnline/LobbyMapPlan.h"
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
 #include "GameNetwork/GeneralsOnline/NGMPGame.h"

@@ -1178,6 +1178,7 @@ set(GAMEENGINE_SRC
     Include/GameNetwork/GeneralsOnline/LobbyMapPlan.h
     Include/GameNetwork/GeneralsOnline/WifiLowLatency.h
     Source/GameNetwork/GeneralsOnline/DiscordRichPresence.cpp
+    Source/GameNetwork/GeneralsOnline/LobbyMapPlan.cpp
     Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
     Source/GameNetwork/GeneralsOnline/NGMPGame.cpp
     Source/GameNetwork/GeneralsOnline/GeneralsOnline_Settings.cpp
