@@ -991,6 +991,19 @@ Real OptionPreferences::getResolutionFontAdjustment()
 	return fontScale;
 }
 
+Bool OptionPreferences::getPracticeMode() const
+{
+	OptionPreferences::const_iterator it = find("PracticeMode");
+	if (it == end())
+		return TRUE;
+
+	if (stricmp(it->second.str(), "yes") == 0)
+	{
+		return TRUE;
+	}
+	return FALSE;
+}
+
 Bool OptionPreferences::getShowMoneyPerMinute() const
 {
 	OptionPreferences::const_iterator it = find("ShowMoneyPerMinute");

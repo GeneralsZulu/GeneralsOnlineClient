@@ -595,6 +595,10 @@ StateReturnType DozerActionDoActionState::update()
 						// notification for build completion
 						player->onStructureConstructionComplete( dozer, goalObject, dozerAI->getIsRebuild() );
 
+						// client only build order timeline for practice mode
+						if( TheInGameUI )
+							TheInGameUI->notifyPracticeBuildEvent( player, goalObject->getTemplate()->getDisplayName() );
+
 						player->getAcademyStats()->recordProduction( goalObject, dozer );
 
 						//

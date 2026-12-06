@@ -47,6 +47,7 @@
 
 // FORWARD DECLARATIONS ///////////////////////////////////////////////////////////////////////////
 class Drawable;
+class Player;
 class Object;
 class ThingTemplate;
 class GameWindow;
@@ -625,6 +626,8 @@ private:
 	UnicodeString formatHuntedSuffix(Int playerIndex) const; ///< " HUNTED m:ss" or empty
 	static UnicodeString formatHuntedSuffixForSeconds(Int heldSeconds); ///< " HUNTED m:ss" for a given hold time
 	void drawObserverStats(Int &x, Int &y);
+	void drawPracticePanel(Int& x, Int& y);
+	void cleanupPracticePanel();
 	Bool m_observerStatsHidden = false;   // hide/show observer overlay
 
 public:
@@ -632,6 +635,9 @@ public:
 	void unregisterWindowLayout(WindowLayout* layout); // stop updates for this layout
 
 	void triggerDoubleClickAttackMoveGuardHint();
+
+	Bool isPracticeModeActive() const;
+	void notifyPracticeBuildEvent(Player* player, const UnicodeString& label);
 
   void drawObserverNotifications(Int& x, Int& y);
   void checkObserverMilestones(UnsignedInt currentFrame);
@@ -898,6 +904,31 @@ protected:
 	Bool m_observerStatsBold;
 	Coord2D m_observerStatsPosition;
 	Int m_observerStatsLineStep;
+
+	// Practice panel (client only UI state)
+	struct PracticeBuildEvent
+	{
+		UnsignedInt frame;
+		UnicodeString label;
+		Int count;
+	};
+	struct PracticeRow
+	{
+		DisplayString* cells[5];
+		Color color;
+		Bool lowPower;
+	};
+	enum { PRACTICE_MAX_EVENTS = 100, PRACTICE_DRAWN_EVENTS = 12 };
+	std::vector<PracticeBuildEvent> m_practiceEvents;
+	std::vector<PracticeRow> m_practiceRows;
+	DisplayString* m_practiceHeaders[5];
+	DisplayString* m_practiceBuildHeader;
+	DisplayString* m_practiceTimeStrings[PRACTICE_DRAWN_EVENTS];
+	DisplayString* m_practiceLabelStrings[PRACTICE_DRAWN_EVENTS];
+	Int m_practiceDrawnEvents;
+	Int m_practiceFontSize;
+	UnsignedInt m_practiceLastUpdateFrame;
+	Bool m_practiceDirty;
 
 	// Observer notifications
 	std::vector<ObserverNotification> m_observerNotifications;

@@ -849,6 +849,16 @@ static void saveOptions()
 	}
 
 	//-------------------------------------------------------------------------------------------------
+	// Set Practice Mode
+	{
+		Bool practice = pref->getPracticeMode();
+		AsciiString prefString;
+		prefString = practice ? "yes" : "no";
+		(*pref)["PracticeMode"] = prefString;
+		TheWritableGlobalData->m_practiceMode = practice;
+	}
+
+	//-------------------------------------------------------------------------------------------------
 	// Set Game Window Transition Speed Multiplier
 	{
 		Real speed = pref->getGameWindowTransitionSpeedMultiplier();

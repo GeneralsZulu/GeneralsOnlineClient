@@ -840,6 +840,10 @@ UpdateSleepTime ProductionUpdate::update()
 							// call the onUnitCreated for the player
 							creationBuilding->getControllingPlayer()->onUnitCreated( creationBuilding, newObj );
 
+							// client only build order timeline for practice mode
+							if( TheInGameUI )
+								TheInGameUI->notifyPracticeBuildEvent( creationBuilding->getControllingPlayer(), newObj->getTemplate()->getDisplayName() );
+
 							// onCreates have been called on newObj, and after that the owner was set,
 							// so now is the time to call the game side of CreateModules
 							for (BehaviorModule** m = newObj->getBehaviorModules(); *m; ++m)
@@ -955,6 +959,10 @@ UpdateSleepTime ProductionUpdate::update()
 			}
 
 			player->getAcademyStats()->recordUpgrade( upgrade, FALSE );
+
+			// client only build order timeline for practice mode
+			if( TheInGameUI && !upgrade->getDisplayNameLabel().isEmpty() )
+				TheInGameUI->notifyPracticeBuildEvent( player, TheGameText->fetch( upgrade->getDisplayNameLabel().str() ) );
 
 			//Also mark the UI dirty -- incase object with upgrade cameo is selected.
 			Drawable *draw = TheInGameUI->getFirstSelectedDrawable();

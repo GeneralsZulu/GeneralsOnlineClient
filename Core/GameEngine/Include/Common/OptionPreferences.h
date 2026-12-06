@@ -130,6 +130,7 @@ public:
 	Real getResolutionFontAdjustment();
 
 	Bool getShowMoneyPerMinute() const;
+	Bool getPracticeMode() const;
 
 	Real getGameWindowTransitionSpeedMultiplier() const;
 	Real getCameraRotateSpeedMultiplier() const;

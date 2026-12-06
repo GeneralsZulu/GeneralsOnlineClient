@@ -1208,6 +1208,23 @@ InGameUI::InGameUI()
 	m_playerInfoListDropColor = GameMakeColor(0, 0, 0, 255);
 	m_playerInfoListBackgroundAlpha = 170;
 
+	// Practice panel
+	{
+		Int pi;
+		for (pi = 0; pi < 5; ++pi)
+			m_practiceHeaders[pi] = nullptr;
+		for (pi = 0; pi < PRACTICE_DRAWN_EVENTS; ++pi)
+		{
+			m_practiceTimeStrings[pi] = nullptr;
+			m_practiceLabelStrings[pi] = nullptr;
+		}
+	}
+	m_practiceBuildHeader = nullptr;
+	m_practiceDrawnEvents = 0;
+	m_practiceFontSize = 0;
+	m_practiceLastUpdateFrame = 0;
+	m_practiceDirty = true;
+
 	// Observer Stats Overlay
 	m_observerStatsString = nullptr;
 	m_observerStatsFont = "Tahoma";
@@ -1326,6 +1343,7 @@ InGameUI::~InGameUI()
 
 	// clean up obs overlay
 	cleanupObserverOverlay();
+	cleanupPracticePanel();
 
 	destroyReplayControl();
 	destroyControlBar();
@@ -2096,8 +2114,9 @@ void InGameUI::update()
 	if (moneyPlayer)
 	{
 		Money* money = moneyPlayer->getMoney();
-		Bool wantShowIncome = TheGlobalData->m_showMoneyPerMinute;
-		Bool canShowIncome = TheGlobalData->m_allowMoneyPerMinuteForPlayer || TheControlBar->isObserverControlBarOn();
+		const Bool practiceActive = isPracticeModeActive();
+		Bool wantShowIncome = TheGlobalData->m_showMoneyPerMinute || practiceActive;
+		Bool canShowIncome = TheGlobalData->m_allowMoneyPerMinuteForPlayer || TheControlBar->isObserverControlBarOn() || practiceActive;
 		Bool doShowIncome = wantShowIncome && canShowIncome;
 		if (!doShowIncome)
 		{
@@ -2220,6 +2239,8 @@ void InGameUI::unregisterWindowLayout(WindowLayout* layout)
 //-------------------------------------------------------------------------------------------------
 void InGameUI::reset()
 {
+	cleanupPracticePanel();
+	m_practiceEvents.clear();
 	m_isQuitMenuVisible = FALSE;
 	m_inputEnabled = true;
 
@@ -3902,6 +3923,8 @@ void InGameUI::postWindowDraw()
 
 	if (m_observerNotificationPointSize > 0)
 		drawObserverNotifications(hudOffsetX, hudOffsetY);
+
+	drawPracticePanel(hudOffsetX, hudOffsetY);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -6427,6 +6450,19 @@ void InGameUI::drawObserverNotifications(Int& x, Int& y)
 	}
 }
 
+static UnicodeString formatNum(UnsignedInt v)
+{
+	std::wstring s = std::to_wstring(v);
+	int pos = int(s.length()) - 3;
+	while (pos > 0) {
+		s.insert(pos, L",");
+		pos -= 3;
+	}
+	UnicodeString out;
+	out.format(L"%ls", s.c_str());
+	return out;
+}
+
 struct ObsUnitValueAcc
 {
 	const Player* player;
@@ -7018,20 +7054,6 @@ void InGameUI::drawObserverStats(Int & x, Int & y)
 			setTeams.insert(team);
 		}
 
-		// Format cash and cash/m with commas
-		auto formatNum = [](UnsignedInt v) -> UnicodeString {
-			std::wstring s = std::to_wstring(v);
-			int pos = int(s.length()) - 3;
-			while (pos > 0) {
-				s.insert(pos, L",");
-				pos -= 3;
-			}
-			UnicodeString out;
-			out.format(L"%ls", s.c_str());
-			return out;
-			};
-
-
 		// render by team
 		// TODO_NGMP: Using a sort would be quicker, this has poor time complexity
 		for (int team : setTeams)
@@ -7200,6 +7222,374 @@ void InGameUI::drawObserverStats(Int & x, Int & y)
 				drawX += colWidths[col];
 			}
 			drawY += totalRowHeight;
+		}
+	}
+}
+
+Bool InGameUI::isPracticeModeActive() const
+{
+	if (!TheGlobalData || !TheGlobalData->m_practiceMode)
+		return FALSE;
+	if (!TheGameLogic || !TheGameLogic->isInSkirmishGame())
+		return FALSE;
+	if (!TheRecorder || TheRecorder->isPlaybackMode())
+		return FALSE;
+	if (!ThePlayerList)
+		return FALSE;
+	Player* localPlayer = ThePlayerList->getLocalPlayer();
+	if (!localPlayer || localPlayer->isPlayerObserver() || !localPlayer->isPlayerActive())
+		return FALSE;
+	return TRUE;
+}
+
+void InGameUI::notifyPracticeBuildEvent(Player* player, const UnicodeString& label)
+{
+	if (!player || label.isEmpty() || !isPracticeModeActive())
+		return;
+	if (player != ThePlayerList->getLocalPlayer())
+		return;
+
+	m_practiceDirty = true;
+	if (!m_practiceEvents.empty() && m_practiceEvents.back().label == label)
+	{
+		m_practiceEvents.back().count++;
+		return;
+	}
+
+	PracticeBuildEvent ev;
+	ev.frame = TheGameLogic->getFrame();
+	ev.label = label;
+	ev.count = 1;
+	m_practiceEvents.push_back(ev);
+	if (m_practiceEvents.size() > (size_t)PRACTICE_MAX_EVENTS)
+		m_practiceEvents.erase(m_practiceEvents.begin());
+}
+
+void InGameUI::cleanupPracticePanel()
+{
+	if (TheDisplayStringManager)
+	{
+		size_t r;
+		Int i;
+		for (r = 0; r < m_practiceRows.size(); ++r)
+		{
+			for (i = 0; i < 5; ++i)
+				TheDisplayStringManager->freeDisplayString(m_practiceRows[r].cells[i]);
+		}
+		for (i = 0; i < 5; ++i)
+			TheDisplayStringManager->freeDisplayString(m_practiceHeaders[i]);
+		TheDisplayStringManager->freeDisplayString(m_practiceBuildHeader);
+		for (i = 0; i < PRACTICE_DRAWN_EVENTS; ++i)
+		{
+			TheDisplayStringManager->freeDisplayString(m_practiceTimeStrings[i]);
+			TheDisplayStringManager->freeDisplayString(m_practiceLabelStrings[i]);
+		}
+	}
+	{
+		Int i;
+		for (i = 0; i < 5; ++i)
+			m_practiceHeaders[i] = nullptr;
+		for (i = 0; i < PRACTICE_DRAWN_EVENTS; ++i)
+		{
+			m_practiceTimeStrings[i] = nullptr;
+			m_practiceLabelStrings[i] = nullptr;
+		}
+	}
+	m_practiceBuildHeader = nullptr;
+	m_practiceRows.clear();
+	m_practiceDrawnEvents = 0;
+	m_practiceFontSize = 0;
+	m_practiceLastUpdateFrame = 0;
+	m_practiceDirty = true;
+}
+
+void InGameUI::drawPracticePanel(Int& x, Int& y)
+{
+	if (!TheGameLogic || !TheInGameUI || !TheDisplay || !TheWindowManager || !TheDisplayStringManager)
+		return;
+	if (!TheInGameUI->getInputEnabled() || TheGameLogic->isIntroMoviePlaying() || TheGameLogic->isLoadingMap() ||
+		TheInGameUI->isQuitMenuVisible() || TheGameLogic->getFrame() <= 1)
+		return;
+	if (!isPracticeModeActive())
+		return;
+	if (TheGlobalData->m_observerStatsFontSize <= 0)
+		return;
+
+	// (Re)create fonts and static strings when the font size changes
+	if (m_practiceFontSize != TheGlobalData->m_observerStatsFontSize || !m_practiceBuildHeader)
+	{
+		cleanupPracticePanel();
+		m_practiceFontSize = TheGlobalData->m_observerStatsFontSize;
+		Int adjusted = TheGlobalLanguageData->adjustFontSize(m_practiceFontSize);
+		GameFont* font = TheWindowManager->winFindFont(m_observerStatsFont, adjusted, m_observerStatsBold);
+		static const wchar_t* const headerText[5] = { L"Player", L"Cash", L"$/min", L"Army", L"Power" };
+		Int i;
+		for (i = 0; i < 5; ++i)
+		{
+			m_practiceHeaders[i] = TheDisplayStringManager->newDisplayString();
+			m_practiceHeaders[i]->setFont(font);
+			m_practiceHeaders[i]->setText(UnicodeString(headerText[i]));
+		}
+		m_practiceBuildHeader = TheDisplayStringManager->newDisplayString();
+		m_practiceBuildHeader->setFont(font);
+		m_practiceBuildHeader->setText(UnicodeString(L"Build order"));
+		for (i = 0; i < PRACTICE_DRAWN_EVENTS; ++i)
+		{
+			m_practiceTimeStrings[i] = TheDisplayStringManager->newDisplayString();
+			m_practiceTimeStrings[i]->setFont(font);
+			m_practiceLabelStrings[i] = TheDisplayStringManager->newDisplayString();
+			m_practiceLabelStrings[i]->setFont(font);
+		}
+		m_practiceLastUpdateFrame = 0;
+		m_practiceDirty = true;
+	}
+
+	const UnsignedInt currentFrame = TheGameLogic->getFrame();
+	const Bool needStatsUpdate = (m_practiceLastUpdateFrame == 0) ||
+		(currentFrame - m_practiceLastUpdateFrame >= (UnsignedInt)LOGICFRAMES_PER_SECOND);
+
+	if (needStatsUpdate)
+	{
+		m_practiceLastUpdateFrame = currentFrame;
+		Player* localPlayer = ThePlayerList->getLocalPlayer();
+
+		// local player first, then others in slot order
+		Player* players[MAX_SLOTS + 1];
+		Int numPlayers = 0;
+		players[numPlayers++] = localPlayer;
+		Int slotIndex;
+		for (slotIndex = 0; slotIndex < MAX_SLOTS; ++slotIndex)
+		{
+			const GameSlot* slot = TheGameInfo ? TheGameInfo->getConstSlot(slotIndex) : nullptr;
+			if (!slot || !slot->isOccupied())
+				continue;
+			AsciiString nameKeyStr;
+			nameKeyStr.format("player%d", slotIndex);
+			Player* p = ThePlayerList->findPlayerWithNameKey(TheNameKeyGenerator->nameToKey(nameKeyStr));
+			if (!p || p == localPlayer || !p->isPlayerActive() || p->isPlayerObserver())
+				continue;
+			if (numPlayers < MAX_SLOTS + 1)
+				players[numPlayers++] = p;
+		}
+
+		// grow or shrink the cached row list
+		while ((Int)m_practiceRows.size() < numPlayers)
+		{
+			PracticeRow row;
+			Int c;
+			for (c = 0; c < 5; ++c)
+			{
+				row.cells[c] = TheDisplayStringManager->newDisplayString();
+				row.cells[c]->setFont(m_practiceHeaders[0]->getFont());
+			}
+			row.color = 0;
+			row.lowPower = FALSE;
+			m_practiceRows.push_back(row);
+		}
+		while ((Int)m_practiceRows.size() > numPlayers)
+		{
+			Int c;
+			for (c = 0; c < 5; ++c)
+				TheDisplayStringManager->freeDisplayString(m_practiceRows.back().cells[c]);
+			m_practiceRows.pop_back();
+		}
+
+		Int r;
+		for (r = 0; r < numPlayers; ++r)
+		{
+			Player* p = players[r];
+			PracticeRow& row = m_practiceRows[r];
+
+			UnicodeString name = p->getPlayerDisplayName();
+			if (name.getLength() > 12) {
+				UnicodeString tmp;
+				tmp.format(L"%.*ls.", 12, name.str());
+				name = tmp;
+			}
+
+			Money* money = p->getMoney();
+			const Energy* energy = p->getEnergy();
+			ObsUnitValueAcc acc;
+			acc.player = p;
+			acc.total = 0;
+			p->iterateObjects(obsAddUnitValue, &acc);
+
+			Bool hasPower = energy && (energy->getProduction() > 0 || energy->getConsumption() > 0);
+			Int powerDelta = energy ? (energy->getProduction() - energy->getConsumption()) : 0;
+			row.lowPower = hasPower && energy && !energy->hasSufficientPower();
+
+			UnicodeString cells[5];
+			cells[0] = name;
+			cells[1] = formatNum(money ? money->countMoney() : 0);
+			cells[2].format(L"+%ls", formatNum(money ? money->getCashPerMinute() : 0).str());
+			cells[3] = formatNum(acc.total);
+			if (hasPower)
+				cells[4].format(row.lowPower ? L"OFF (%d)" : L"ON (%d)", powerDelta);
+			else
+				cells[4] = L"-";
+
+			Int c;
+			for (c = 0; c < 5; ++c)
+				row.cells[c]->setText(cells[c]);
+
+			Color raw = p->getPlayerColor();
+			UnsignedInt cr = (raw >> 16) & 0xFF;
+			UnsignedInt cg = (raw >> 8) & 0xFF;
+			UnsignedInt cb = raw & 0xFF;
+			const Real boost = 0.3f;
+			row.color = TheWindowManager->winMakeColor(cr + UnsignedInt((255 - cr) * boost),
+				cg + UnsignedInt((255 - cg) * boost), cb + UnsignedInt((255 - cb) * boost), 255);
+		}
+	}
+
+	if (needStatsUpdate || m_practiceDirty)
+	{
+		m_practiceDirty = FALSE;
+		Int total = (Int)m_practiceEvents.size();
+		Int first = total > PRACTICE_DRAWN_EVENTS ? total - PRACTICE_DRAWN_EVENTS : 0;
+		m_practiceDrawnEvents = total - first;
+		Int e;
+		for (e = 0; e < m_practiceDrawnEvents; ++e)
+		{
+			const PracticeBuildEvent& ev = m_practiceEvents[first + e];
+			UnsignedInt secs = ev.frame / LOGICFRAMES_PER_SECOND;
+			UnicodeString t;
+			t.format(L"%02u:%02u", secs / 60, secs % 60);
+			m_practiceTimeStrings[e]->setText(t);
+			UnicodeString l;
+			if (ev.count > 1)
+				l.format(L"%ls x%d", ev.label.str(), ev.count);
+			else
+				l = ev.label;
+			m_practiceLabelStrings[e]->setText(l);
+		}
+	}
+
+	if (m_practiceRows.empty())
+		return;
+
+	// Layout
+	Int screenW = TheDisplay->getWidth();
+	Real scale = (Real)screenW / 1920.0f;
+	scale = (scale < 0.7f) ? 0.7f : (scale > 2.0f) ? 2.0f : scale;
+
+	Int colWidths[5];
+	Int i;
+	for (i = 0; i < 5; ++i)
+		colWidths[i] = m_practiceHeaders[i]->getWidth();
+	size_t r2;
+	for (r2 = 0; r2 < m_practiceRows.size(); ++r2)
+	{
+		for (i = 0; i < 5; ++i)
+		{
+			Int w = m_practiceRows[r2].cells[i]->getWidth();
+			if (w > colWidths[i])
+				colWidths[i] = w;
+		}
+	}
+	Int colSpacing = Int(16 * scale);
+	Int tableWidth = 0;
+	for (i = 0; i < 5; ++i)
+	{
+		colWidths[i] += colSpacing;
+		tableWidth += colWidths[i];
+	}
+	tableWidth -= colSpacing;
+
+	Int timeW = 0;
+	Int eventW = 0;
+	Int e2;
+	for (e2 = 0; e2 < m_practiceDrawnEvents; ++e2)
+	{
+		Int tw = m_practiceTimeStrings[e2]->getWidth();
+		if (tw > timeW)
+			timeW = tw;
+	}
+	Int timeGap = Int(12 * scale);
+	for (e2 = 0; e2 < m_practiceDrawnEvents; ++e2)
+	{
+		Int w = timeW + timeGap + m_practiceLabelStrings[e2]->getWidth();
+		if (w > eventW)
+			eventW = w;
+	}
+
+	Int contentW = tableWidth > eventW ? tableWidth : eventW;
+	Int buildHeaderW = m_practiceBuildHeader->getWidth();
+	if (buildHeaderW > contentW)
+		contentW = buildHeaderW;
+
+	GameFont* font = m_practiceHeaders[0]->getFont();
+	Int lineHeight = font ? font->height + 2 : Int(16 * scale);
+	Int rowSpacing = Int(2 * scale);
+	Int rowH = lineHeight + rowSpacing;
+	Int padX = Int(10 * scale);
+	Int padY = Int(6 * scale);
+	Int sectionGap = Int(6 * scale);
+
+	Int contentH = rowH * (1 + (Int)m_practiceRows.size());
+	if (m_practiceDrawnEvents > 0)
+		contentH += sectionGap + rowH * (1 + m_practiceDrawnEvents);
+
+	Int bgW = contentW + padX * 2;
+	Int bgH = contentH + padY * 2;
+
+	Int gameTimeH = 0;
+	if (m_gameTimeString && m_gameTimeString->getFont())
+		gameTimeH = m_gameTimeString->getFont()->height;
+	Int baseY = (Int)m_gameTimePosition.y + gameTimeH + Int(4 * scale);
+	Int baseX = screenW - Int(8 * scale) - bgW;
+	if (baseX < 0) baseX = 0;
+
+	TheWindowManager->winFillRect(TheWindowManager->winMakeColor(0, 0, 0, 150), 1, baseX, baseY, baseX + bgW, baseY + bgH);
+	Color border = TheWindowManager->winMakeColor(255, 255, 255, 110);
+	TheWindowManager->winFillRect(border, 1, baseX, baseY, baseX + bgW, baseY + 1);
+	TheWindowManager->winFillRect(border, 1, baseX, baseY + bgH - 1, baseX + bgW, baseY + bgH);
+	TheWindowManager->winFillRect(border, 1, baseX, baseY, baseX + 1, baseY + bgH);
+	TheWindowManager->winFillRect(border, 1, baseX + bgW - 1, baseY, baseX + bgW, baseY + bgH);
+
+	Color headerColor = TheWindowManager->winMakeColor(255, 255, 255, 255);
+	Color numberColor = TheWindowManager->winMakeColor(255, 255, 255, 255);
+	Color offColor = TheWindowManager->winMakeColor(255, 70, 70, 255);
+	Color eventColor = TheWindowManager->winMakeColor(200, 200, 200, 255);
+	Color dropShadow = TheWindowManager->winMakeColor(0, 0, 0, 220);
+
+	Int contentX = baseX + padX;
+	Int drawY = baseY + padY;
+	Int drawX = contentX;
+	for (i = 0; i < 5; ++i)
+	{
+		m_practiceHeaders[i]->draw(drawX, drawY, headerColor, dropShadow);
+		drawX += colWidths[i];
+	}
+	TheWindowManager->winFillRect(border, 1, baseX + 1, drawY + rowH - (rowSpacing / 2), baseX + bgW - 1, drawY + rowH - (rowSpacing / 2) + 1);
+	drawY += rowH;
+
+	for (r2 = 0; r2 < m_practiceRows.size(); ++r2)
+	{
+		const PracticeRow& row = m_practiceRows[r2];
+		drawX = contentX;
+		for (i = 0; i < 5; ++i)
+		{
+			Color c = (i == 0) ? row.color : numberColor;
+			if (i == 4 && row.lowPower)
+				c = offColor;
+			row.cells[i]->draw(drawX, drawY, c, dropShadow);
+			drawX += colWidths[i];
+		}
+		drawY += rowH;
+	}
+
+	if (m_practiceDrawnEvents > 0)
+	{
+		drawY += sectionGap;
+		TheWindowManager->winFillRect(border, 1, baseX + 1, drawY - (sectionGap / 2), baseX + bgW - 1, drawY - (sectionGap / 2) + 1);
+		m_practiceBuildHeader->draw(contentX, drawY, headerColor, dropShadow);
+		drawY += rowH;
+		for (e2 = 0; e2 < m_practiceDrawnEvents; ++e2)
+		{
+			m_practiceTimeStrings[e2]->draw(contentX, drawY, eventColor, dropShadow);
+			m_practiceLabelStrings[e2]->draw(contentX + timeW + timeGap, drawY, eventColor, dropShadow);
+			drawY += rowH;
 		}
 	}
 }

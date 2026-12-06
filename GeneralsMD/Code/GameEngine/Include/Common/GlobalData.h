@@ -517,6 +517,7 @@ public:
 
 	// TheSuperHackers @feature L3-M 21/08/2025 toggle the money per minute display, false shows only the original current money
 	Bool m_showMoneyPerMinute;
+	Bool m_practiceMode;
 	Bool m_allowMoneyPerMinuteForPlayer;
 
 	// TheSuperHackers @feature bobtista 28/06/2026 user-configurable speed multiplier for game window transitions
