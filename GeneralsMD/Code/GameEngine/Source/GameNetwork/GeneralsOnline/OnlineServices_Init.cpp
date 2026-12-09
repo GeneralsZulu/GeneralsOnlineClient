@@ -1541,6 +1541,17 @@ void WebSocket::SendData_LobbyChatMessage(UnicodeString& msg, bool bIsAction, bo
 	Send(strBody.c_str());
 }
 
+// Services without the plan message ignore unknown ids, so there strokes simply stay local.
+void WebSocket::SendData_LobbyPlan(const std::string& data)
+{
+	nlohmann::json j;
+	j["msg_id"] = EWebSocketMessageID::LOBBY_PLAN_FROM_CLIENT;
+	j["data"] = data;
+	std::string strBody = j.dump();
+
+	Send(strBody.c_str());
+}
+
 void WebSocket::SendData_LeaveNetworkRoom()
 {
 	SendData_JoinNetworkRoom(-1);
