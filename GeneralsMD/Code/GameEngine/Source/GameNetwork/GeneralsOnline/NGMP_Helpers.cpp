@@ -436,6 +436,3 @@ std::string GetVolumeSerial() {
     }
     return "";
 }
-
-// LobbyMapPlan is compiled as part of this translation unit (see CMakeLists.txt, HEADER_FILE_ONLY).
-#include "LobbyMapPlan.cpp"

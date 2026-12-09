@@ -75,6 +75,9 @@
 #include "Common/ReleaseLog.h"
 #include "GameNetwork/GeneralsOnline/NetworkSelfTest.h"
 #include "GameNetwork/GeneralsOnline/LobbyMapPlan.h"
+#include "Common/LobbyDiscord.h" // RenderLobbyMapImage: the Discord map render, reused as the Draw Plan base
+#include "WW3D2/texture.h"
+#include "WW3D2/surfaceclass.h"
 #include "GameNetwork/MapDownloadHook.h" // peer-side map fetch for a map we do not have
 #include "Common/GlobalData.h"
 #include <ws2ipdef.h>
@@ -2830,6 +2833,132 @@ static Bool s_planOpen = FALSE;
 static ICoord2D s_planLastPt = { 0, 0 };
 static AsciiString s_planMapName;
 static UnsignedInt s_planLastPruneMs = 0;
+static Image *s_planHiResImage = NULL;        ///< the Discord map render as a raw texture image
+static TextureClass *s_planHiResTex = NULL;
+static AsciiString s_planHiResKey;           ///< map + slot layout the render was built for
+static UnsignedInt s_planHiResCheckMs = 0;
+
+// Line width in screen pixels, scaled from an 800 px wide layout.
+static Real wolPlanLineWidth(Real base800, Real minPx)
+{
+	Int w = 800, h = 600;
+	if (parentWOLGameSetup != NULL)
+		parentWOLGameSetup->winGetSize(&w, &h);
+	Real px = base800 * (Real)w / 800.0f;
+	return px < minPx ? minPx : px;
+}
+
+static void wolPlanFreeHiRes()
+{
+	if (s_planHiResImage != NULL)
+	{
+		deleteInstance(s_planHiResImage);
+		s_planHiResImage = NULL;
+	}
+	REF_PTR_RELEASE(s_planHiResTex);
+	s_planHiResKey.clear();
+}
+
+// Everything the Discord render depends on: the map and each slot's marker and label.
+static AsciiString wolPlanHiResKey(NGMPGame *game)
+{
+	AsciiString key = game->getMap();
+	Int i;
+	for (i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = game->getConstSlot(i);
+		if (slot == NULL || !slot->isOccupied())
+			continue;
+		AsciiString name;
+		name.translate(slot->getName());
+		AsciiString part;
+		part.format("|%d:%d:%d:%d:%d:%s", i, slot->getStartPos(), slot->getColor(), slot->getTeamNumber(),
+			slot->getPlayerTemplate(), name.str());
+		key.concat(part);
+	}
+	return key;
+}
+
+static UnsignedInt wolPlanPow2(Int v)
+{
+	UnsignedInt p = 1;
+	while ((Int)p < v)
+		p <<= 1;
+	return p;
+}
+
+// Rebuild the overlay base from RenderLobbyMapImage when the map or slot layout changed.
+static void wolPlanRefreshHiRes(NGMPGame *game)
+{
+	AsciiString key = wolPlanHiResKey(game);
+	if (key == s_planHiResKey)
+		return;
+
+	unsigned char *rgb = NULL;
+	int w = 0, h = 0;
+	if (!RenderLobbyMapImage(game, &rgb, &w, &h))
+	{
+		wolPlanFreeHiRes();
+		s_planHiResKey = key; // do not retry every check; the plain preview is drawn instead
+		return;
+	}
+
+	const UnsignedInt texW = wolPlanPow2(w);
+	const UnsignedInt texH = wolPlanPow2(h);
+	if (s_planHiResTex == NULL || (UnsignedInt)s_planHiResTex->Get_Width() != texW || (UnsignedInt)s_planHiResTex->Get_Height() != texH)
+	{
+		REF_PTR_RELEASE(s_planHiResTex);
+		s_planHiResTex = NEW_REF(TextureClass, (texW, texH, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1, TextureClass::POOL_MANAGED, false, false));
+	}
+	SurfaceClass *surface = s_planHiResTex != NULL ? s_planHiResTex->Get_Surface_Level() : NULL;
+	if (surface == NULL)
+	{
+		free(rgb);
+		wolPlanFreeHiRes();
+		s_planHiResKey = key;
+		return;
+	}
+	SurfaceClass::SurfaceDescription desc;
+	surface->Get_Description(desc);
+	int pitch = 0;
+	void *bits = surface->Lock(&pitch);
+	if (bits != NULL)
+	{
+		const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
+		Int y;
+		Int x;
+		for (y = 0; y < h; ++y)
+		{
+			const unsigned char *row = rgb + (size_t)y * w * 3;
+			for (x = 0; x < w; ++x)
+			{
+				const unsigned int argb = 0xFF000000u | ((unsigned int)row[x * 3] << 16) | ((unsigned int)row[x * 3 + 1] << 8) | row[x * 3 + 2];
+				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, argb), bpp, bits, pitch);
+			}
+		}
+		surface->Unlock();
+	}
+	REF_PTR_RELEASE(surface);
+	free(rgb);
+
+	if (s_planHiResImage == NULL)
+		s_planHiResImage = newInstance(Image);
+	Region2D uv;
+	uv.lo.x = 0.0f;
+	uv.lo.y = 0.0f;
+	uv.hi.x = (Real)w / (Real)texW;
+	uv.hi.y = (Real)h / (Real)texH;
+	ICoord2D size;
+	size.x = w;
+	size.y = h;
+	s_planHiResImage->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	s_planHiResImage->setRawTextureData(s_planHiResTex);
+	s_planHiResImage->setUV(&uv);
+	s_planHiResImage->setTextureWidth(texW);
+	s_planHiResImage->setTextureHeight(texH);
+	s_planHiResImage->setImageSize(&size);
+	s_planHiResKey = key;
+}
 
 // The rect the map art is actually drawn into (ul..lr, screen pixels), from the window's MapMetaData.
 static Bool wolPlanMapRect(GameWindow *win, ICoord2D *ul, ICoord2D *lr)
@@ -2856,8 +2985,12 @@ static void wolPlanDrawStrokes(const ICoord2D &ul, const ICoord2D &lr, Real line
 
 	Int w = lr.x - ul.x;
 	Int h = lr.y - ul.y;
-	// A stroke of one point (a click) is drawn as a small square so it stays visible.
-	Int dot = (Int)lineWidth * 2 + 1;
+	// Every point also gets a square the line width across: it fills the joints of thick lines, and
+	// a stroke of one point (a click) gets a bigger dot so it stays visible.
+	Int joint = (Int)(lineWidth + 0.5f);
+	if (joint < 1)
+		joint = 1;
+	Int dot = joint * 2 + 1;
 	size_t i;
 	size_t k;
 	for (i = 0; i < strokes.size(); ++i)
@@ -2871,25 +3004,28 @@ static void wolPlanDrawStrokes(const ICoord2D &ul, const ICoord2D &lr, Real line
 			TheDisplay->drawFillRect(px - dot / 2, py - dot / 2, dot, dot, color);
 			continue;
 		}
-		for (k = 1; k < pts.size(); ++k)
+		for (k = 0; k < pts.size(); ++k)
 		{
-			Int x0 = ul.x + (Int)pts[k - 1].x * w / 999;
-			Int y0 = ul.y + (Int)pts[k - 1].y * h / 999;
 			Int x1 = ul.x + (Int)pts[k].x * w / 999;
 			Int y1 = ul.y + (Int)pts[k].y * h / 999;
+			TheDisplay->drawFillRect(x1 - joint / 2, y1 - joint / 2, joint, joint, color);
+			if (k == 0)
+				continue;
+			Int x0 = ul.x + (Int)pts[k - 1].x * w / 999;
+			Int y0 = ul.y + (Int)pts[k - 1].y * h / 999;
 			TheDisplay->drawLine(x0, y0, x1, y1, lineWidth, color);
 		}
 	}
 }
 
-// Small preview: the normal preview draw, then the visible lines 1 px wide.
+// Small preview: the normal preview draw, then the visible lines.
 static void wolPlanSmallMapDraw(GameWindow *window, WinInstanceData *instData)
 {
 	if (s_planSmallMapDraw != NULL)
 		s_planSmallMapDraw(window, instData);
 	ICoord2D ul, lr;
 	if (wolPlanMapRect(window, &ul, &lr))
-		wolPlanDrawStrokes(ul, lr, 1.0f);
+		wolPlanDrawStrokes(ul, lr, wolPlanLineWidth(1.0f, 2.0f));
 }
 
 static void wolPlanScaleIcons(ICoord2DList &list, const ICoord2D &smallUL, const ICoord2D &largeUL, Real scale)
@@ -2903,14 +3039,26 @@ static void wolPlanScaleIcons(ICoord2DList &list, const ICoord2D &smallUL, const
 	}
 }
 
-// Overlay map: the same preview art and draw func as the small one, with the marker positions
-// (stored for the small window) temporarily rescaled to the large window, then 2 px lines.
+// Overlay map: the Discord map render when it is built, else the small preview's art and draw func
+// with the marker positions (stored for the small window) rescaled to the large window. Then lines.
 static void wolPlanOverlayMapDraw(GameWindow *window, WinInstanceData *instData)
 {
 	if (windowMap == NULL || s_planSmallMapDraw == NULL)
 		return;
 
 	window->winSetUserData(windowMap->winGetUserData());
+	ICoord2D ul, lr;
+	if (s_planHiResImage != NULL && wolPlanMapRect(window, &ul, &lr))
+	{
+		Int wx, wy, ww, wh;
+		window->winGetScreenPosition(&wx, &wy);
+		window->winGetSize(&ww, &wh);
+		TheDisplay->drawFillRect(wx, wy, ww, wh, GameMakeColor(0, 0, 0, 255)); // letterbox, as the plain preview draws it
+		TheDisplay->drawImage(s_planHiResImage, ul.x, ul.y, lr.x, lr.y);
+		wolPlanDrawStrokes(ul, lr, wolPlanLineWidth(2.5f, 3.0f));
+		return;
+	}
+
 	window->winSetEnabledImage(0, windowMap->winGetEnabledImage(0));
 	if (BitIsSet(windowMap->winGetStatus(), WIN_STATUS_IMAGE))
 		window->winSetStatus(WIN_STATUS_IMAGE);
@@ -2939,9 +3087,8 @@ static void wolPlanOverlayMapDraw(GameWindow *window, WinInstanceData *instData)
 	s_planSmallMapDraw(window, instData);
 	TheSupplyAndTechImageLocations = savedIcons;
 
-	ICoord2D ul, lr;
 	if (wolPlanMapRect(window, &ul, &lr))
-		wolPlanDrawStrokes(ul, lr, 2.0f);
+		wolPlanDrawStrokes(ul, lr, wolPlanLineWidth(2.5f, 3.0f));
 }
 
 static void wolPlanPanelDraw(GameWindow *window, WinInstanceData *instData)
@@ -2953,6 +3100,26 @@ static void wolPlanPanelDraw(GameWindow *window, WinInstanceData *instData)
 	drawSkinnyBorder(x - 1, y - 1, w + 2, h + 2);
 }
 
+static UnicodeString wolPlanTooltip()
+{
+	return TheGameText->FETCH_OR_SUBSTITUTE("TOOLTIP:DrawPlan", L"Draw on the map. Only your teammates see your lines.");
+}
+
+static Bool s_planHintNoTeam = FALSE;
+
+static void wolPlanSetHint(Bool noTeam)
+{
+	s_planHintNoTeam = noTeam;
+	if (planHintText == NULL)
+		return;
+	if (noTeam)
+		GadgetStaticTextSetText(planHintText, TheGameText->FETCH_OR_SUBSTITUTE("GUI:DrawPlanHintNoTeam",
+			L"Pick a team: lines are only shared with teammates."));
+	else
+		GadgetStaticTextSetText(planHintText, TheGameText->FETCH_OR_SUBSTITUTE("GUI:DrawPlanHint",
+			L"Left drag to draw, right click to undo. Only teammates see this."));
+}
+
 static void wolPlanSetOpen(Bool open)
 {
 	if (planPanel == NULL)
@@ -2961,15 +3128,19 @@ static void wolPlanSetOpen(Bool open)
 		GetLobbyMapPlan().EndLocalStroke();
 	s_planOpen = open;
 	planPanel->winHide(!open);
+	// The cursor is still on the button, which would keep its tooltip up over the overlay.
+	if (buttonDrawPlan != NULL)
+		buttonDrawPlan->winSetTooltip(open ? UnicodeString::TheEmptyString : wolPlanTooltip());
+	if (TheMouse != NULL)
+		TheMouse->setCursorTooltip(UnicodeString::TheEmptyString);
 	if (open)
 	{
 		planPanel->winBringToTop();
-		TheWindowManager->winSetFocus(planPanel);
+		s_planHiResCheckMs = 0; // build the map render on the next update
 	}
-	else if (textEntryChat != NULL)
-	{
+	// Chat keeps the keyboard while the overlay is open; Esc reaches the screen's input func.
+	if (textEntryChat != NULL)
 		TheWindowManager->winSetFocus(textEntryChat);
-	}
 }
 
 // Screen position to normalized 0..999 inside the drawn map rect. The screen point is clamped too.
@@ -3039,6 +3210,8 @@ static WindowMsgHandledType wolPlanMapInput(GameWindow *window, UnsignedInt msg,
 					plan.AddLocalPoint(nx, ny);
 				plan.EndLocalStroke();
 			}
+			if (textEntryChat != NULL)
+				TheWindowManager->winSetFocus(textEntryChat); // drawing never takes the keyboard from chat
 			return MSG_HANDLED;
 
 		case GWM_RIGHT_UP:
@@ -3161,12 +3334,22 @@ static void wolPlanCreateWindows()
 	buttonDrawPlan = wolPlanMakeButton(parentWOLGameSetup, PLAN_X(515), PLAN_Y(50), PLAN_X(620) - PLAN_X(515), PLAN_Y(74) - PLAN_Y(50),
 		buttonDrawPlanID,
 		TheGameText->FETCH_OR_SUBSTITUTE("GUI:DrawPlan", L"Draw Plan"),
-		TheGameText->FETCH_OR_SUBSTITUTE("TOOLTIP:DrawPlan", L"Draw on the map. Only your teammates see your lines."));
+		wolPlanTooltip());
 
-	// Overlay panel over the player slot list, (150,88)-(650,500).
+	// Overlay panel over the player slot list, (150,88)-(650,500), widened to cover the small preview.
 	Int panelX = PLAN_X(150);
 	Int panelY = PLAN_Y(88);
-	Int panelW = PLAN_X(650) - panelX;
+	Int panelRight = PLAN_X(650);
+	{
+		Int parentScreenX, parentScreenY, mapScreenX, mapScreenY, mapW, mapH;
+		parentWOLGameSetup->winGetScreenPosition(&parentScreenX, &parentScreenY);
+		windowMap->winGetScreenPosition(&mapScreenX, &mapScreenY);
+		windowMap->winGetSize(&mapW, &mapH);
+		Int mapRight = mapScreenX - parentScreenX + mapW + PLAN_X(10);
+		if (mapRight > panelRight && mapRight <= parentW)
+			panelRight = mapRight;
+	}
+	Int panelW = panelRight - panelX;
 	Int panelH = PLAN_Y(500) - panelY;
 	WinInstanceData panelInst;
 	panelInst.init();
@@ -3219,9 +3402,10 @@ static void wolPlanCreateWindows()
 	if (planHintText != NULL)
 	{
 		planHintText->winSetEnabledTextColors(GameMakeColor(255, 255, 255, 255), GameMakeColor(0, 0, 0, 255));
-		GadgetStaticTextSetText(planHintText, TheGameText->FETCH_OR_SUBSTITUTE("GUI:DrawPlanHint",
-			L"Left drag to draw, right click to undo. Only teammates see this."));
+		planHintText->winSetEnabledColor(0, WIN_COLOR_UNDEFINED); // no fill behind the text
+		planHintText->winSetEnabledBorderColor(0, WIN_COLOR_UNDEFINED);
 	}
+	wolPlanSetHint(FALSE);
 #undef PLAN_X
 #undef PLAN_Y
 
@@ -3261,11 +3445,13 @@ static void wolPlanShutdown()
 		windowMap->winSetDrawFunc(s_planSmallMapDraw);
 	s_planSmallMapDraw = NULL;
 	wolPlanForgetWindows();
+	wolPlanFreeHiRes();
 }
 
+// The setup screen is done: drop the windows, the preview draw hook and the map render too.
 static void wolPlanOnGameStart()
 {
-	wolPlanResetState();
+	wolPlanShutdown();
 }
 
 // Called from the screen's update: map tracking, member pruning, throttled sending.
@@ -3289,6 +3475,13 @@ static void wolPlanUpdate()
 
 	UnsignedInt now = timeGetTime();
 
+	// The render costs a few frames' worth of work, so only while open and at most once a second.
+	if (s_planOpen && (s_planHiResCheckMs == 0 || now - s_planHiResCheckMs > 1000))
+	{
+		s_planHiResCheckMs = now;
+		wolPlanRefreshHiRes(game);
+	}
+
 	if (plan.IsDrawingLocal() && TheMouse != NULL)
 	{
 		const MouseIO *mouse = TheMouse->getMouseStatus();
@@ -3308,6 +3501,9 @@ static void wolPlanUpdate()
 	if (now - s_planLastPruneMs > 500)
 	{
 		s_planLastPruneMs = now;
+		plan.CheckTeammates(now);
+		if (s_planHintNoTeam != !plan.LocalHasTeam())
+			wolPlanSetHint(!plan.LocalHasTeam());
 		std::vector<int64_t> users;
 		plan.GetUsersWithStrokes(users);
 		const std::vector<LobbyMemberEntry> &members = pLobby->GetCurrentLobby().members;

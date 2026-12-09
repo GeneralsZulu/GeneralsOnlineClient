@@ -527,6 +527,15 @@ public:
 	NLOHMANN_DEFINE_TYPE_INTRUSIVE(WebSocketMessage_LobbyChatIncoming, msg_id, message, action, announcement, show_announcement_to_host, user_id)
 };
 
+class WebSocketMessage_LobbyPlanIncoming : public WebSocketMessageBase
+{
+public:
+	int64_t user_id = -1;
+	std::string data;
+
+	NLOHMANN_DEFINE_TYPE_INTRUSIVE(WebSocketMessage_LobbyPlanIncoming, msg_id, user_id, data)
+};
+
 class WebSocketMessage_MatchmakingMessage : public WebSocketMessageBase
 {
 public:
@@ -860,6 +869,17 @@ CURLcode WebSocket::RecvOne()
 
 									switch (msgID)
 									{
+									case EWebSocketMessageID::LOBBY_PLAN_FROM_SERVER:
+									{
+										// Draw Plan strokes from a teammate (Services only relays to the sender's team).
+										WebSocketMessage_LobbyPlanIncoming planData;
+										if (JSONGetAsObject(jsonObject, &planData))
+										{
+											GetLobbyMapPlan().OnRemoteMessage(planData.user_id, planData.data);
+										}
+									}
+									break;
+
 									case EWebSocketMessageID::MODERATION_NOTICE:
 									{
 										WebSocketMessage_ModerationNotice moderationNotice;
@@ -1361,17 +1381,6 @@ CURLcode WebSocket::RecvOne()
 
 										if (bParsed)
 										{
-											// Draw Plan messages are hidden lobby chat: never shown, never logged.
-											if (LobbyMapPlan::IsPlanMessage(chatData.message))
-											{
-												NGMP_OnlineServices_AuthInterface* pAuthInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_AuthInterface>();
-												if (pAuthInterface == nullptr || chatData.user_id != pAuthInterface->GetUserID())
-												{
-													GetLobbyMapPlan().OnRemoteMessage(chatData.user_id, chatData.message);
-												}
-												break;
-											}
-
 											UnicodeString unicodeStr(from_utf8(chatData.message).c_str());
 
 											NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();

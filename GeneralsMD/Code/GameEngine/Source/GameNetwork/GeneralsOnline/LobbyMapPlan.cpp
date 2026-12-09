@@ -21,7 +21,8 @@ LobbyMapPlan& GetLobbyMapPlan()
 
 LobbyMapPlan::LobbyMapPlan()
 	: m_mapCRC(0), m_haveMap(false), m_drawing(false), m_nextID(0),
-	  m_queueOverflowLogged(false), m_haveLastSend(false), m_lastSendMs(0), m_sentTotal(0)
+	  m_queueOverflowLogged(false), m_haveLastSend(false), m_lastSendMs(0), m_sentTotal(0),
+	  m_localHasTeam(false), m_resendPending(false), m_resendAtMs(0)
 {
 }
 
@@ -32,25 +33,7 @@ void LobbyMapPlan::Reset()
 	m_drawing = false;
 	m_haveLastSend = false;
 	m_queueOverflowLogged = false;
-}
-
-// The lobby server relays chat text as "[DisplayName] text", so the prefix is either at the very
-// start or right after the leading bracketed sender tag. Returns the offset of the prefix, or npos.
-size_t LobbyMapPlan::FindPlanPayload(const std::string& utf8)
-{
-	if (utf8.size() >= kPlanPrefixLen && utf8.compare(0, kPlanPrefixLen, kPlanPrefix) == 0)
-		return 0;
-	if (utf8.empty() || utf8[0] != '[')
-		return std::string::npos;
-	size_t at = utf8.find("] ~ZDP1 ");
-	if (at == std::string::npos)
-		return std::string::npos;
-	return at + 2;
-}
-
-bool LobbyMapPlan::IsPlanMessage(const std::string& utf8)
-{
-	return FindPlanPayload(utf8) != std::string::npos;
+	m_resendPending = false;
 }
 
 static bool planAllDigits(const std::string& s, size_t begin, size_t end)
@@ -192,16 +175,13 @@ int LobbyMapPlan::CountPoints(const std::vector<LobbyMapPlanStroke>& v) const
 	return n;
 }
 
-void LobbyMapPlan::OnRemoteMessage(int64_t userID, const std::string& utf8)
+void LobbyMapPlan::OnRemoteMessage(int64_t userID, const std::string& payload)
 {
 	if (!m_haveMap || userID == GetLocalUserID())
 		return;
 
-	size_t at = FindPlanPayload(utf8);
-	if (at == std::string::npos)
-		return;
 	LobbyMapPlanParsed msg;
-	if (!ParseMessage(at == 0 ? utf8 : utf8.substr(at), msg))
+	if (!ParseMessage(payload, msg))
 		return;
 	if (msg.mapCRC != m_mapCRC)
 		return;
@@ -380,7 +360,11 @@ void LobbyMapPlan::FlushActive()
 	StrokeMap::iterator it = m_strokes.find(GetLocalUserID());
 	if (it == m_strokes.end() || it->second.empty())
 		return;
-	LobbyMapPlanStroke& s = it->second.back();
+	QueueStroke(it->second.back());
+}
+
+void LobbyMapPlan::QueueStroke(LobbyMapPlanStroke& s)
+{
 	while (s.pts.size() > s.sentCount)
 	{
 		// A continuation chunk begins with the last point already sent.
@@ -390,6 +374,22 @@ void LobbyMapPlan::FlushActive()
 			count = MAX_POINTS_PER_MESSAGE;
 		Enqueue(true, BuildLineMessage(m_mapCRC, s.id, &s.pts[start], count));
 		s.sentCount = start + count;
+	}
+}
+
+// Clear plus every local stroke from the start. Teammates who already had them just redraw.
+void LobbyMapPlan::ResendLocal()
+{
+	m_queue.clear(); // the clear below supersedes anything still waiting
+	Enqueue(false, BuildClearMessage(m_mapCRC));
+	StrokeMap::iterator it = m_strokes.find(GetLocalUserID());
+	if (it == m_strokes.end())
+		return;
+	size_t k;
+	for (k = 0; k < it->second.size(); ++k)
+	{
+		it->second[k].sentCount = 0;
+		QueueStroke(it->second[k]);
 	}
 }
 
@@ -483,18 +483,19 @@ void LobbyMapPlan::Tick(unsigned int nowMs)
 	if (m_haveLastSend && (unsigned int)(nowMs - m_lastSendMs) < SEND_INTERVAL_MS)
 		return;
 
+	if (m_resendPending && (int)(nowMs - m_resendAtMs) >= 0)
+	{
+		m_resendPending = false;
+		ResendLocal();
+	}
 	FlushActive();
 	if (m_queue.empty())
 		return;
 
-	NGMP_OnlineServices_LobbyInterface* pLobby = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
-	if (pLobby == nullptr)
+	std::shared_ptr<WebSocket> pWS = NGMP_OnlineServicesManager::GetWebSocket();
+	if (pWS == nullptr)
 		return;
-
-	const std::string& text = m_queue.front().text;
-	std::wstring wide(text.begin(), text.end());
-	UnicodeString msg(wide.c_str());
-	pLobby->SendChatMessageToCurrentLobby(msg, false);
+	pWS->SendData_LobbyPlan(m_queue.front().text);
 
 	m_queue.pop_front();
 	m_lastSendMs = nowMs;
@@ -535,7 +536,6 @@ void LobbyMapPlan::CollectVisible(std::vector<LobbyMapPlanDrawStroke>& out) cons
 		}
 	}
 	bool localCanSee = localMember != nullptr && localMember->team >= 0 && planMemberIsActivePlayer(*localMember, game);
-	bool ffa = game != nullptr && game->getFFAMode();
 
 	StrokeMap::const_iterator it;
 	for (it = m_strokes.begin(); it != m_strokes.end(); ++it)
@@ -562,8 +562,9 @@ void LobbyMapPlan::CollectVisible(std::vector<LobbyMapPlanDrawStroke>& out) cons
 		unsigned int color = 0xFFFFFFFF;
 		if (sender != nullptr && TheMultiplayerSettings != nullptr)
 		{
+			// The picked lobby color; random (-1) keeps the slot index color default.
 			Int c = sender->color;
-			if (ffa || c < 0 || c >= TheMultiplayerSettings->getNumColors())
+			if (c < 0 || c >= TheMultiplayerSettings->getNumColors())
 				c = sender->m_SlotIndex;
 			if (c >= 0 && c < TheMultiplayerSettings->getNumColors())
 			{
@@ -583,5 +584,64 @@ void LobbyMapPlan::CollectVisible(std::vector<LobbyMapPlanDrawStroke>& out) cons
 			d.pts = &it->second[k].pts;
 			out.push_back(d);
 		}
+	}
+}
+
+// Same rule as the Services relay: human, non observer, same team >= 0.
+void LobbyMapPlan::CheckTeammates(unsigned int nowMs)
+{
+	std::vector<int64_t> current;
+	m_localHasTeam = false;
+	NGMP_OnlineServices_LobbyInterface* pLobby = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
+	if (pLobby != nullptr)
+	{
+		NGMPGame* game = pLobby->GetCurrentGame();
+		const std::vector<LobbyMemberEntry>& members = pLobby->GetCurrentLobby().members;
+		int64_t me = GetLocalUserID();
+		const LobbyMemberEntry* localMember = nullptr;
+		size_t i;
+		for (i = 0; i < members.size(); ++i)
+		{
+			if (members[i].user_id == me)
+			{
+				localMember = &members[i];
+				break;
+			}
+		}
+		m_localHasTeam = localMember != nullptr && localMember->team >= 0 && planMemberIsActivePlayer(*localMember, game);
+		if (m_localHasTeam)
+		{
+			for (i = 0; i < members.size(); ++i)
+			{
+				if (members[i].user_id != me && members[i].team == localMember->team && planMemberIsActivePlayer(members[i], game))
+					current.push_back(members[i].user_id);
+			}
+		}
+	}
+
+	bool newcomer = false;
+	size_t a;
+	size_t b;
+	for (a = 0; a < current.size() && !newcomer; ++a)
+	{
+		bool known = false;
+		for (b = 0; b < m_teammates.size(); ++b)
+		{
+			if (m_teammates[b] == current[a])
+			{
+				known = true;
+				break;
+			}
+		}
+		if (!known)
+			newcomer = true;
+	}
+	m_teammates.swap(current);
+
+	// The delay lets a joining client set its map first; before that it drops plan messages.
+	if (newcomer && HasLocalStrokes())
+	{
+		m_resendPending = true;
+		m_resendAtMs = nowMs + RESEND_DELAY_MS;
 	}
 }

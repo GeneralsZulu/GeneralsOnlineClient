@@ -1,7 +1,8 @@
 #pragma once
 
 // Lobby map plan ("Draw Plan"): freehand lines drawn on the map preview of the online game setup
-// screen and shared with teammates through hidden lobby chat messages that start with "~ZDP1 ".
+// screen and shared with teammates through the Services lobby plan message (LOBBY_PLAN_FROM_CLIENT).
+// The payload text starts with "~ZDP1 " as a format version.
 // Client UI state only. Nothing here touches game logic, CRCs or replays.
 
 #include <string>
@@ -47,9 +48,10 @@ class LobbyMapPlan
 public:
 	static const int MAX_STROKES_PER_USER = 100;
 	static const int MAX_POINTS_PER_USER = 4000;
-	static const int MAX_POINTS_PER_MESSAGE = 36;
-	static const int MAX_QUEUE = 64;
-	static const int MAX_MESSAGE_CHARS = 240;
+	static const int MAX_POINTS_PER_MESSAGE = 75;
+	static const int MAX_QUEUE = 160; // room for a full resend: 100 strokes plus 4000 points in 75 point chunks
+	static const int MAX_MESSAGE_CHARS = 500; // Services drops plan payloads over 1024
+	// Services allows 20 plan messages per 2 s per user, so 4 a second never hits it.
 	static const unsigned int SEND_INTERVAL_MS = 250;
 
 	LobbyMapPlan();
@@ -57,10 +59,6 @@ public:
 	// Clears every stroke, the stroke in progress and the outgoing queue.
 	void Reset();
 
-	// True for "~ZDP1 ..." and for the relayed form "[Sender] ~ZDP1 ...".
-	static bool IsPlanMessage(const std::string& utf8);
-	// Offset of the "~ZDP1 " prefix inside a (possibly relayed) chat text, or std::string::npos.
-	static size_t FindPlanPayload(const std::string& utf8);
 	// Pure parser (no state). Returns false for anything malformed.
 	static bool ParseMessage(const std::string& utf8, LobbyMapPlanParsed& out);
 	// Serializers. Output is always <= MAX_MESSAGE_CHARS characters.
@@ -68,7 +66,7 @@ public:
 	static std::string BuildUndoMessage(unsigned int mapCRC, int strokeID);
 	static std::string BuildClearMessage(unsigned int mapCRC);
 
-	void OnRemoteMessage(int64_t userID, const std::string& utf8);
+	void OnRemoteMessage(int64_t userID, const std::string& payload);
 	void RemoveUser(int64_t userID);
 	// Users that currently hold strokes (so the UI can prune members that left).
 	void GetUsersWithStrokes(std::vector<int64_t>& out) const;
@@ -95,6 +93,13 @@ public:
 
 	unsigned int GetSentCount() const { return m_sentTotal; }
 
+	// The relay only reaches players who are teammates when a line is sent, so when someone becomes
+	// a teammate (joins, or either side switches team) all local lines are resent after a short delay.
+	static const unsigned int RESEND_DELAY_MS = 2000;
+	void CheckTeammates(unsigned int nowMs);
+	// False while the local player has no team: nobody can see their lines.
+	bool LocalHasTeam() const { return m_localHasTeam; }
+
 private:
 	typedef std::map<int64_t, std::vector<LobbyMapPlanStroke> > StrokeMap;
 
@@ -104,6 +109,8 @@ private:
 	void Enqueue(bool isLine, const std::string& text);
 	void FlushActive();
 	void DropQueuedLines();
+	void QueueStroke(LobbyMapPlanStroke& s);
+	void ResendLocal();
 
 	struct OutMessage
 	{
@@ -121,6 +128,10 @@ private:
 	bool m_haveLastSend;
 	unsigned int m_lastSendMs;
 	unsigned int m_sentTotal;
+	std::vector<int64_t> m_teammates;
+	bool m_localHasTeam;
+	bool m_resendPending;
+	unsigned int m_resendAtMs;
 };
 
 LobbyMapPlan& GetLobbyMapPlan();

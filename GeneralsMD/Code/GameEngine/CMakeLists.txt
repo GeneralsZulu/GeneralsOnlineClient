@@ -1268,9 +1268,6 @@ target_precompile_headers(z_gameengine PRIVATE
 set_source_files_properties(Source/Common/LobbyDiscord.cpp PROPERTIES
     OBJECT_DEPENDS "${ZULU_DISCORD_WEBHOOK_GENERATED_DIR}/DiscordWebhook.h")
 
-# LobbyMapPlan.cpp is #included by NGMP_Helpers.cpp, so do not compile it separately.
-set_source_files_properties(Source/GameNetwork/GeneralsOnline/LobbyMapPlan.cpp PROPERTIES HEADER_FILE_ONLY TRUE)
-
 add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 add_compile_definitions(GENERALS_ONLINE)
 
