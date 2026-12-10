@@ -221,6 +221,8 @@ static Bool s_applyingLobbyUpdate = FALSE;
 // client resets its own color and the host resets AI colors. These flags make a repeated lobby
 // push send at most one update per slot per change.
 static Bool s_ffaMyColorSent = FALSE;
+// Makes sure the remembered color is tried at most once each time the player enters a lobby.
+static Bool s_favColorApplied = FALSE;
 static Bool s_ffaAIColorSent[MAX_SLOTS];
 static GameWindow *buttonEmote = NULL;
 static GameWindow *textEntryChat = NULL;
@@ -1623,6 +1625,49 @@ static void WOLConnectionIndicatorDraw(GameWindow *window, WinInstanceData *inst
     }
 }
 
+static void wolApplyFavoriteColor(NGMPGame *game)
+{
+    if (s_favColorApplied || game == nullptr)
+        return;
+    NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
+    if (pLobbyInterface == nullptr)
+        return;
+
+    Int me = game->getLocalSlotNum();
+    if (me < 0)
+        return;
+    GameSlot *mySlot = game->getSlot(me);
+    if (mySlot == nullptr)
+        return;
+
+    // The slot list has arrived: only ever try once.
+    s_favColorApplied = TRUE;
+
+    if (mySlot->getPlayerTemplate() == PLAYERTEMPLATE_OBSERVER)
+        return;
+    if (game->getFFAMode() || game->isResumeArmed())
+        return;
+    if (mySlot->getColor() != -1)
+        return;
+
+    CustomMatchPreferences pref;
+    Int fav = pref.getPreferredColor();
+    if (fav < 0 || fav >= TheMultiplayerSettings->getNumColors())
+        return;
+
+    Int i;
+    for (i = 0; i < MAX_SLOTS; ++i)
+    {
+        if (i == me)
+            continue;
+        GameSlot *other = game->getSlot(i);
+        if (other && other->getColor() == fav)
+            return;
+    }
+
+    pLobbyInterface->UpdateCurrentLobby_MyColor(fav);
+}
+
 static void wolEnforceFFAColors(NGMPGame *game)
 {
     NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
@@ -1735,6 +1780,7 @@ void WOLDisplaySlotList(void)
 
     WOLRefreshConnectionIndicators();
 
+    wolApplyFavoriteColor(game);
     wolEnforceFFAColors(game);
 
     wolCheckNoAIMapWarning(game);
@@ -2861,6 +2907,7 @@ void WOLGameSetupMenuInit( WindowLayout *layout, void *userData )
 	RadarvanMapSummaryReset(); // no "/intel" reply from a previous lobby
 	s_localSlotChosen = FALSE;
 	s_ffaMyColorSent = FALSE;
+	s_favColorApplied = FALSE;
 	{
 		Int ffaIdx;
 		for (ffaIdx = 0; ffaIdx < MAX_SLOTS; ++ffaIdx)
