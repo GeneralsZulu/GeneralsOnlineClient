@@ -1037,6 +1037,7 @@ GlobalData::GlobalData()
 	m_observerNotificationMilestone = TRUE;
 	m_observerNotificationBuildingLost = TRUE;
 	m_observerNotificationUpgradeStarted = TRUE;
+	m_observerHeroHighlight = TRUE;
 	m_observerNotificationUnitStarted = TRUE;
 
 	m_showMoneyPerMinute = FALSE;
@@ -1363,6 +1364,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_observerNotificationMilestone = optionPref.getObserverNotificationMilestone();
 	TheWritableGlobalData->m_observerNotificationBuildingLost = optionPref.getObserverNotificationBuildingLost();
 	TheWritableGlobalData->m_observerNotificationUpgradeStarted = optionPref.getObserverNotificationUpgradeStarted();
+	TheWritableGlobalData->m_observerHeroHighlight = optionPref.getObserverHeroHighlight();
 	TheWritableGlobalData->m_observerNotificationUnitStarted = optionPref.getObserverNotificationUnitStarted();
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 

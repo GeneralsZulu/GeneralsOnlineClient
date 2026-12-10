@@ -533,6 +533,7 @@ public:
 	Bool m_observerNotificationMilestone;
 	Bool m_observerNotificationBuildingLost;
 	Bool m_observerNotificationUpgradeStarted;
+	Bool m_observerHeroHighlight;
 	Bool m_observerNotificationUnitStarted;
 	Real m_shakeSubtleIntensity;			///< Intensity for shaking a camera with SHAKE_SUBTLE
 	Real m_shakeNormalIntensity;			///< Intensity for shaking a camera with SHAKE_NORMAL

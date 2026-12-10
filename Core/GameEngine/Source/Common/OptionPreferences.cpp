@@ -206,6 +206,18 @@ Bool OptionPreferences::getObserverNotificationUpgradeStarted(void)
 	return FALSE;
 }
 
+Bool OptionPreferences::getObserverHeroHighlight(void)
+{
+	OptionPreferences::const_iterator it = find("ObserverHeroHighlight");
+	if (it == end())
+		return TheGlobalData->m_observerHeroHighlight;
+	if (stricmp(it->second.str(), "yes") == 0)
+	{
+		return TRUE;
+	}
+	return FALSE;
+}
+
 Int OptionPreferences::getObserverStatsFontSize(void)
 {
     OptionPreferences::const_iterator it = find("ObserverStatsFontSize");

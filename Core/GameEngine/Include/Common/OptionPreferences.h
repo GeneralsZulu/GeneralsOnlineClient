@@ -143,5 +143,6 @@ public:
 	Bool getObserverNotificationMilestone(void);
 	Bool getObserverNotificationBuildingLost(void);
 	Bool getObserverNotificationUpgradeStarted(void);
+	Bool getObserverHeroHighlight(void);
 	Bool getObserverNotificationUnitStarted(void);
 };

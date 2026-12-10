@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include <math.h>
 
 #include "Common/AudioEventInfo.h"
 #include "Common/DynamicAudioEventInfo.h"
@@ -46,6 +47,7 @@
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Recorder.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -2799,6 +2801,7 @@ void Drawable::drawIconUI()
 
 		//Moved this to last so that it shows up over contained and ammo icons.
 		drawVeterancy( healthBarRegion );
+		drawHeroMarker( healthBarRegion );
 	}
 }
 
@@ -3740,6 +3743,103 @@ void Drawable::drawCaption( const IRegion2D *healthBarRegion )
 }
 
 // ------------------------------------------------------------------------------------------------
+/** Client-only: true when the local viewer is an observer or watching a replay, and the option is on */
+// ------------------------------------------------------------------------------------------------
+static Bool isHeroHighlightViewer()
+{
+	if( !TheGlobalData || !TheGlobalData->m_observerHeroHighlight )
+		return FALSE;
+
+	if( ThePlayerList )
+	{
+		Player *local = ThePlayerList->getLocalPlayer();
+		if( local && local->isPlayerObserver() )
+			return TRUE;
+	}
+
+	if( TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK )
+		return TRUE;
+
+	if( TheControlBar && TheControlBar->isObserverControlBarOn() )
+		return TRUE;
+
+	return FALSE;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Draw a pulsing downward chevron above heroes for observers and replay viewers */
+// ------------------------------------------------------------------------------------------------
+void Drawable::drawHeroMarker( const IRegion2D *healthBarRegion )
+{
+	Object *obj = getObject();
+	if( !obj || !isHeroHighlightViewer() || !obj->isHero() )
+		return;
+
+	Int cx, tipY;
+	if( healthBarRegion )
+	{
+		cx = (healthBarRegion->lo.x + healthBarRegion->hi.x) / 2;
+		tipY = healthBarRegion->lo.y - 4;
+	}
+	else
+	{
+		Coord3D p;
+		ICoord2D pt;
+		obj->getHealthBoxPosition( p );
+		if( !TheTacticalView->worldToScreen( &p, &pt ) )
+			return;
+		cx = pt.x;
+		tipY = pt.y - 4;
+	}
+
+	Real scale = 1.3f / CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getZoom() );
+	Real fw = 26.0f * scale;
+	Real fh = 20.0f * scale;
+	if( fw < 20.0f ) fw = 20.0f;
+	if( fw > 40.0f ) fw = 40.0f;
+	if( fh < 15.0f ) fh = 15.0f;
+	if( fh > 30.0f ) fh = 30.0f;
+	Int w = (Int)fw;
+	Int h = (Int)fh;
+
+	// client-time pulse, 0 to 4 px, about 1 second period
+	Real t = (Real)(timeGetTime() % 1000) / 1000.0f;
+	Int bob = (Int)(2.0f + 2.0f * sinf( t * 6.2831853f ) + 0.5f);
+	if( bob < 0 ) bob = 0;
+	if( bob > 4 ) bob = 4;
+	tipY -= bob;
+
+	const Int topY = tipY - h + 1;
+	const Color gold = GameMakeColor( 255, 200, 0, 255 );
+	const Color black = GameMakeColor( 0, 0, 0, 255 );
+	const Color fill = (obj->getIndicatorColor() & 0x00FFFFFF) | 0xFF000000;
+
+	Int r;
+	// black shadow, one pixel larger than the gold outline all round
+	for( r = -1; r <= h; ++r )
+	{
+		Int rr = r < 0 ? 0 : (r > h - 1 ? h - 1 : r);
+		Int half = (w * (h - rr)) / (2 * h);
+		Int span = half * 2 + 1 + 2;
+		TheDisplay->drawFillRect( cx - half - 1, topY + r, span, 1, black );
+	}
+	// gold outline: full width rows
+	for( r = 0; r < h; ++r )
+	{
+		Int half = (w * (h - r)) / (2 * h);
+		TheDisplay->drawFillRect( cx - half, topY + r, half * 2 + 1, 1, gold );
+	}
+	// interior fill, inset 2 px from the edges
+	for( r = 2; r < h - 2; ++r )
+	{
+		Int half = (w * (h - r)) / (2 * h) - 2;
+		if( half < 0 )
+			continue;
+		TheDisplay->drawFillRect( cx - half, topY + r, half * 2 + 1, 1, fill );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
 /** Draw any veterency markers that should be displayed */
 // ------------------------------------------------------------------------------------------------
 void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
@@ -3804,7 +3904,7 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 	// by the cursor
 	//
 	if( TheGlobalData->m_showObjectHealth &&
-			(isSelected() || (TheInGameUI && (TheInGameUI->getMousedOverDrawableID() == getID()))) )
+			(isSelected() || (TheInGameUI && (TheInGameUI->getMousedOverDrawableID() == getID())) || (isHeroHighlightViewer() && getObject() && getObject()->isHero() && !getObject()->isEffectivelyDead())) )
 	{
 		Object *obj = getObject();
 

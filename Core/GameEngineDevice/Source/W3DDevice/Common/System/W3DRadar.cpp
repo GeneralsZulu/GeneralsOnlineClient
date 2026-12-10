@@ -35,6 +35,7 @@
 #include "Common/GameUtility.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Recorder.h"
 
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/GameLogic.h"
@@ -601,7 +602,38 @@ void W3DRadar::drawEvents( Int pixelX, Int pixelY, Int width, Int height )
 void W3DRadar::drawIcons( Int pixelX, Int pixelY, Int width, Int height )
 {
 	Player *player = rts::getObservedOrLocalPlayer();
-	for (RadarObject *heroObj = m_localObjectList; heroObj; heroObj = heroObj->friend_getNext())
+
+	// Observers and replay viewers see hero reticles for every player's heroes.
+	Bool viewer = FALSE;
+	if (TheGlobalData && TheGlobalData->m_observerHeroHighlight)
+	{
+		Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+		if (local && local->isPlayerObserver())
+			viewer = TRUE;
+		else if (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK)
+			viewer = TRUE;
+		else if (TheControlBar && TheControlBar->isObserverControlBarOn())
+			viewer = TRUE;
+	}
+
+	RadarObject *heroObj;
+	for (heroObj = m_localObjectList; heroObj; heroObj = heroObj->friend_getNext())
+	{
+		const Object *obj = heroObj->friend_getObject();
+
+		if (!obj->isHero())
+			continue;
+
+		if (!canRenderObject(heroObj, player))
+			continue;
+
+		drawHeroIcon(pixelX, pixelY, width, height, obj->getPosition());
+	}
+
+	if (!viewer)
+		return;
+
+	for (heroObj = m_objectList; heroObj; heroObj = heroObj->friend_getNext())
 	{
 		const Object *obj = heroObj->friend_getObject();
 
