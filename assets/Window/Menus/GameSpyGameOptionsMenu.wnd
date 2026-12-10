@@ -492,8 +492,8 @@ WINDOW
     CHILD
     WINDOW
       WINDOWTYPE = PUSHBUTTON;
-      SCREENRECT = UPPERLEFT: 585 508,
-                   BOTTOMRIGHT: 715 544,
+      SCREENRECT = UPPERLEFT: 660 508,
+                   BOTTOMRIGHT: 753 544,
                    CREATIONRESOLUTION: 800 600;
       NAME = "GameSpyGameOptionsMenu.wnd:ButtonBack";
       STATUS = ENABLED+IMAGE+NOFOCUS;
@@ -541,7 +541,7 @@ WINDOW
     WINDOW
       WINDOWTYPE = PUSHBUTTON;
       SCREENRECT = UPPERLEFT: 467 508,
-                   BOTTOMRIGHT: 575 544,
+                   BOTTOMRIGHT: 650 544,
                    CREATIONRESOLUTION: 800 600;
       NAME = "GameSpyGameOptionsMenu.wnd:ButtonCommunicator";
       STATUS = ENABLED+IMAGE+NOFOCUS;
