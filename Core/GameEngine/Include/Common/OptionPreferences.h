@@ -145,4 +145,5 @@ public:
 	Bool getObserverNotificationUpgradeStarted(void);
 	Bool getObserverHeroHighlight(void);
 	Bool getObserverNotificationUnitStarted(void);
+	Bool getObserverNotificationHijack(void);
 };

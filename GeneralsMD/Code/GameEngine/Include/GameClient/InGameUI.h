@@ -648,6 +648,7 @@ public:
   void notifyKeyBuildingDestroyed(const Object* building);
   void notifyUpgradeStarted(Player* player, const UpgradeTemplate* upgrade, Int framesToBuild);
   void notifyUnitStarted(Player* player, const ThingTemplate* unit, Int framesToBuild);
+  void notifyVehicleHijacked(const Object* hijacker, const Object* vehicle);
   void refreshObserverNotificationResources(void);
   Bool m_observerNotificationsHidden;   // hide/show observer notifications
 

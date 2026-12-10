@@ -6768,6 +6768,40 @@ void InGameUI::notifyUnitStarted(Player* player, const ThingTemplate* unit, Int 
 	addObserverNotificationRaw(msg, player->getPlayerColor());
 }
 
+void InGameUI::notifyVehicleHijacked(const Object* hijacker, const Object* vehicle)
+{
+	if (!hijacker || !vehicle)
+		return;
+	if (!TheGlobalData || !TheGlobalData->m_observerNotificationHijack)
+		return;
+	if (!obsIsLocalObserver())
+		return;
+
+	Player* thief = hijacker->getControllingPlayer();
+	Player* victim = vehicle->getControllingPlayer();
+	if (!thief || !victim || thief == victim)
+		return;
+	if (!thief->isPlayerActive() || thief->isPlayerObserver())
+		return;
+	if (!victim->isPlayableSide() || victim->isPlayerObserver())
+		return;
+
+	UnicodeString vehicleName;
+	if (vehicle->getTemplate())
+		vehicleName = vehicle->getTemplate()->getDisplayName();
+
+	UnicodeString msg;
+	if (vehicleName.isEmpty())
+	{
+		msg.format(L"%ls hijacked a vehicle from %ls", thief->getPlayerDisplayName().str(), victim->getPlayerDisplayName().str());
+	}
+	else
+	{
+		msg.format(L"%ls hijacked %ls's %ls", thief->getPlayerDisplayName().str(), victim->getPlayerDisplayName().str(), vehicleName.str());
+	}
+	addObserverNotificationRaw(msg, thief->getPlayerColor());
+}
+
 void InGameUI::notifySpecialPowerUsed(Player* player, const SpecialPowerTemplate* powerTemplate)
 {
 	if (!player || !player->isPlayerActive() || !powerTemplate || player->isPlayerObserver())

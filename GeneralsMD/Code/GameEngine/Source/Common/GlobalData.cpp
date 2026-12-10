@@ -1039,6 +1039,7 @@ GlobalData::GlobalData()
 	m_observerNotificationUpgradeStarted = TRUE;
 	m_observerHeroHighlight = TRUE;
 	m_observerNotificationUnitStarted = TRUE;
+	m_observerNotificationHijack = TRUE;
 
 	m_showMoneyPerMinute = FALSE;
 	m_practiceMode = TRUE;
@@ -1366,6 +1367,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_observerNotificationUpgradeStarted = optionPref.getObserverNotificationUpgradeStarted();
 	TheWritableGlobalData->m_observerHeroHighlight = optionPref.getObserverHeroHighlight();
 	TheWritableGlobalData->m_observerNotificationUnitStarted = optionPref.getObserverNotificationUnitStarted();
+	TheWritableGlobalData->m_observerNotificationHijack = optionPref.getObserverNotificationHijack();
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 
 #if !defined(GENERALS_ONLINE_DISABLE_TEXTURE_FILTERING_AND_AA)

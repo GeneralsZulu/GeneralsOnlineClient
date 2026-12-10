@@ -160,6 +160,12 @@ Bool ConvertToHijackedVehicleCrateCollide::executeCrateBehavior( Object *other )
 		TheEva->setShouldPlay( EVA_VehicleStolen );
 	}
 
+	// Observer toast only; reads state, never writes it
+	if( TheInGameUI )
+	{
+		TheInGameUI->notifyVehicleHijacked( obj, other );
+	}
+
 	other->setTeam( obj->getControllingPlayer()->getDefaultTeam() );
 	other->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_HIJACKED ) );// I claim this car in the name of the GLA
 
