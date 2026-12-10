@@ -813,12 +813,12 @@ void ParticleSystemInfo::tintAllColors( Color tintColor )
 	RGBColor rgb;
 	rgb.setFromInt(tintColor);
 
-	//This tints all but the first colorKey!!!
+	//This tints all but the first colorKey! rgb is already normalized to 0..1.
 	for (int key = 1; key < MAX_KEYFRAMES; ++key )
 	{
-		m_colorKey[ key ].color.red   *= (Real)(rgb.red  ) / 255.0f;
-		m_colorKey[ key ].color.green *= (Real)(rgb.green) / 255.0f;
-		m_colorKey[ key ].color.blue  *= (Real)(rgb.blue ) / 255.0f;
+		m_colorKey[ key ].color.red   *= (Real)(rgb.red  );
+		m_colorKey[ key ].color.green *= (Real)(rgb.green);
+		m_colorKey[ key ].color.blue  *= (Real)(rgb.blue );
 	}
 
 }
