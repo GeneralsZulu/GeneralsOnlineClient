@@ -783,8 +783,6 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator* p
 
 
 			Int startVertex = m_curNumTreeVertices[bNdx];
-			m_trees[curTree].firstIndex = startVertex;
-			m_trees[curTree].bufferNdx = bNdx;
 			Int i;
 			Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
 			Vector3* pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
@@ -800,6 +798,9 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator* p
 			if (m_curNumTreeIndices[bNdx] + 3 * numIndex + 6 >= MAX_TREE_INDEX) {
 				break;
 			}
+			// The tree fits in this buffer, so assign it.
+			m_trees[curTree].firstIndex = startVertex;
+			m_trees[curTree].bufferNdx = bNdx;
 
 			const Vector2* uvs = m_treeTypes[type].m_mesh->Peek_Model()->Get_UV_Array_By_Index(0);
 
@@ -907,6 +908,22 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator* p
 		}
 	}
 
+#ifdef RTS_DEBUG
+	{
+		Int numUnplaced = 0;
+		Int t;
+		for (t = 0; t < m_numTrees; t++) {
+			Int type = m_trees[t].treeType;
+			if (type >= 0 && m_treeTypes[type].m_mesh != nullptr && m_trees[t].visible && m_trees[t].bufferNdx == -1) {
+				numUnplaced++;
+			}
+		}
+		if (numUnplaced > 0) {
+			DEBUG_LOG(("W3DTreeBuffer: %d visible trees did not fit in %d tree buffers", numUnplaced, (Int)MAX_BUFFERS));
+		}
+	}
+#endif
+
 }
 //=============================================================================
 // W3DTreeBuffer::updateVertexBuffer
@@ -958,9 +975,12 @@ void W3DTreeBuffer::updateVertexBuffer()
 			DEBUG_ASSERTCRASH(type>=0 && m_treeTypes[type].m_mesh!=nullptr, ("Invalid tree type or mesh."));
 
 			Int startVertex = m_trees[curTree].firstIndex;
+			Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
+			if (startVertex + numVertex > m_curNumTreeVertices[bNdx]) {
+				continue; // would overrun the packed vertices of this buffer
+			}
 			curVb = vb+startVertex;
 			Int i;
-			Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
 			Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
 
 			for (i=0; i<numVertex; i++) {
@@ -1163,6 +1183,8 @@ void W3DTreeBuffer::unitMoved(Object* unit)
 //=============================================================================
 void W3DTreeBuffer::allocateTreeBuffers()
 {
+	static_assert(MAX_TREE_INDEX + 4 <= 0xFFFF, "Tree index buffer count exceeds 16-bit limit");
+	static_assert(MAX_TREE_VERTEX + 4 <= 0xFFFF, "Tree vertex buffer count exceeds 16-bit limit");
 	Int i;
 	for (i = 0; i < MAX_BUFFERS; i++) {
 #ifdef USE_STATIC

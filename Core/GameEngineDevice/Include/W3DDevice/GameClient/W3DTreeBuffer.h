@@ -210,16 +210,18 @@ public:
 	void freeTreeBuffers();									 ///< Frees the index and vertex buffers.
 
 private:
-	// Per buffer. Vertex indices are 16 bit, so a buffer holds under 65536 vertices;
-	// a scene with more tree vertices spills into the next buffer.
+	// Per buffer. The vertex count and the index count of each buffer are both passed to
+	// DX8VertexBufferClass and DX8IndexBufferClass as unsigned short, and the indices are
+	// 16 bit, so each + 4 must stay at or below 65535. A scene with more trees spills into
+	// the next buffer.
 	enum { MAX_TREE_VERTEX=60000,
-					MAX_TREE_INDEX=180000,
+					MAX_TREE_INDEX=65520,
 					MAX_TREES=4000};
 	enum {MAX_TYPES = 64,
 				MAX_TILES = 2048,
 				NUM_SWAY_ENTRIES = 100,
 				MAX_SWAY_TYPES = 10,
-				MAX_BUFFERS = 8,
+				MAX_BUFFERS = 22,
 				SORT_ITERATIONS_PER_FRAME=10};
 	enum {PARTITION_WIDTH_HEIGHT = 100};
 	DX8VertexBufferClass	*m_vertexTree[MAX_BUFFERS];	///<Tree vertex buffer.
