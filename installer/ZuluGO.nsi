@@ -64,7 +64,7 @@
 ; that survive into the Sections are guarded with IfSilent.
 
 !ifndef APPVERSION
-    !define APPVERSION "2.3.4"
+    !define APPVERSION "2.3.5"
 !endif
 
 !define APPNAME       "Zulu GO"
