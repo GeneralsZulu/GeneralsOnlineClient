@@ -40,6 +40,7 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/Radar.h"
+#include "Common/Recorder.h"
 #include "Common/SpecialPower.h"
 #include "Common/Team.h"
 #include "Common/ThingFactory.h"
@@ -4770,6 +4771,10 @@ void Object::onDie( DamageInfo *damageInfo )
 		Object *hole = TheGameLogic->findObjectByID( getProducerID() );
 		if( hole )
 		{
+			// control group goes back to the hole
+			if( (TheRecorder == nullptr || TheRecorder->isAIFeatureEnabled(RecorderClass::ZULU_AI_FEATURE_HOLE_HOTKEY_SQUAD)) && hole->getControllingPlayer() )
+				hole->getControllingPlayer()->transferHotkeySquad( this, hole );
+
 			// set the information in the hole about what to build
 			RebuildHoleBehaviorInterface *rhbi = RebuildHoleBehavior::getRebuildHoleBehaviorInterfaceFromObject( hole );
 

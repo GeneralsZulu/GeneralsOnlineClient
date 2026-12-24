@@ -33,6 +33,7 @@
 
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Recorder.h"
 #include "Common/ThingFactory.h"
 #include "Common/Xfer.h"
 #include "GameLogic/AI.h"
@@ -148,6 +149,10 @@ void RebuildHoleExposeDie::onDie( const DamageInfo *damageInfo )
 		// Transfer the building's name to the hole
 		//
 		TheScriptEngine->transferObjectName( us->getName(), hole );
+
+		// the hole inherits our control group
+		if( (TheRecorder == nullptr || TheRecorder->isAIFeatureEnabled(RecorderClass::ZULU_AI_FEATURE_HOLE_HOTKEY_SQUAD)) && us->getControllingPlayer() )
+			us->getControllingPlayer()->transferHotkeySquad( us, hole );
 
 		//
 		// add to pathfind map, this really should be wrapped up somewhere in the creation

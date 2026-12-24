@@ -3772,6 +3772,30 @@ void Player::processCreateTeamGameMessage(Int hotkeyNum, const GameMessage *msg)
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Move 'from' out of its hotkey squad and put 'to' in that squad. Logic side only. */
+//-------------------------------------------------------------------------------------------------
+void Player::transferHotkeySquad(Object *from, Object *to)
+{
+	if (from == nullptr || to == nullptr) {
+		return;
+	}
+	if (to->getControllingPlayer() != this) {
+		return;
+	}
+
+	Int n = getSquadNumberForObject(from);
+	if (n == NO_HOTKEY_SQUAD) {
+		return;
+	}
+
+	removeObjectFromHotkeySquad(from);
+	removeObjectFromHotkeySquad(to);
+	if (m_squads[n]) {
+		m_squads[n]->addObject(to);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Select a hotkey team based on this GameMessage */
 //-------------------------------------------------------------------------------------------------
 void Player::processSelectTeamGameMessage(Int hotkeyNum) {

@@ -30,6 +30,8 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "Common/GameState.h"
+#include "Common/Player.h"
+#include "Common/Recorder.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -286,6 +288,13 @@ UpdateSleepTime RebuildHoleBehavior::update()
 					// cause the focus in this area (while reconstruction is happening) is the
 					// actual reconstructing building
 					//
+					if( (TheRecorder == nullptr || TheRecorder->isAIFeatureEnabled(RecorderClass::ZULU_AI_FEATURE_HOLE_HOTKEY_SQUAD)) && hole->getControllingPlayer() )
+					{
+						// control group follows to the visible site; a masked hole is never in a group
+						hole->getControllingPlayer()->transferHotkeySquad( hole, reconstructing );
+						hole->getControllingPlayer()->removeObjectFromHotkeySquad( hole );
+					}
+
 					hole->maskObject( TRUE );
 
 					transferBombs( reconstructing );

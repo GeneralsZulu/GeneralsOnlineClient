@@ -667,6 +667,10 @@ public:
 	// remove an object from any hotkey squads that its in.
 	void removeObjectFromHotkeySquad(Object *objToRemove);
 
+	// Moves 'from' out of every hotkey squad and puts 'to' in the squad 'from' was in. No-op if 'from' is in no squad,
+	// or if 'to' is not controlled by this player. Other members of the squad are left untouched. Logic side only.
+	void transferHotkeySquad(Object *from, Object *to);
+
 	void setAttackedBy( Int playerNdx );
 	Bool getAttackedBy( Int playerNdx ) const;
 	UnsignedInt getAttackedFrame() {return m_attackedFrame;}  // Return last frame attacked.

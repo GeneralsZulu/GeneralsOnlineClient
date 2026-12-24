@@ -240,7 +240,8 @@ public:
 		ZULU_AI_FEATURE_MD_LASER_LOCK = 5, ///< TacticalAI USA Missile Defender laser lock (AISkirmishPlayer::laserLockMissileDefenders)
 		ZULU_AI_FEATURE_REPATH_THROTTLE = 6, ///< TacticalAI attack-move repath rate limit (AIAttackMoveToState::update)
 		ZULU_AI_FEATURE_FFA_RESIGN = 7, ///< CPU players give up a hopeless FFA (AISkirmishPlayer::processFFAResign)
-		ZULU_AI_FEATURE_CURRENT     = 7
+		ZULU_AI_FEATURE_HOLE_HOTKEY_SQUAD = 8, ///< GLA rebuild hole / rebuild site / rebuilt building inherit the destroyed building's control group (not AI specific; gated here so old replays keep reproducing)
+		ZULU_AI_FEATURE_CURRENT     = 8
 	};
 	// True if the AI feature at the given version should run this frame.
 	// Always true during live games / recording. During playback / resume-catchup
