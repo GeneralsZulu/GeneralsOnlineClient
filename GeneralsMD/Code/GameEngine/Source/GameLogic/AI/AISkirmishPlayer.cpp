@@ -65,6 +65,7 @@
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/InGameUI.h"
+#include "GameNetwork/PerfReplay.h"
 
 
 #define USE_DOZER 1
@@ -95,6 +96,8 @@ m_nextDirectiveAnnounceFrame(0),
 m_nextSurrenderCheckFrame(0),
 m_hasSurrendered(false),
 m_surrenderConsentAnnounced(false),
+m_nextFFAResignCheckFrame(0),
+m_ffaHopelessChecks(0),
 m_nextMilestoneCheckFrame(0),
 m_milestoneAnnouncedMask(0),
 m_synAnnounced(false),
@@ -1029,6 +1032,7 @@ void AISkirmishPlayer::update()
 	// stay deterministic (see getReplayEpoch()).
 	if (!TheRecorder || TheRecorder->isReplayEpochAtLeast(RecorderClass::REPLAY_EPOCH_V130))
 		processSurrenderDirective();
+	processFFAResign();
 	announceMilestones();
 	processDistressSignal();
 	commitIdleArmy();
@@ -1964,6 +1968,156 @@ void AISkirmishPlayer::processSurrenderDirective()
 }
 
 //----------------------------------------------------------------------------------------------------------
+// FFA resign: a CPU that has clearly lost a free-for-all gives up.
+// Deterministic: only simulation state is read. Gated by ZULU_AI_FEATURE_FFA_RESIGN so older
+// replays stay bit-exact; every disqualifier returns before any member is written.
+//----------------------------------------------------------------------------------------------------------
+namespace
+{
+	struct FFAResignArmyAcc
+	{
+		Player* player;
+		Int64 total;
+	};
+
+	// Logic-side copy of InGameUI's obsAddUnitValue (GameLogic must not call into GameClient).
+	void ffaResignAddUnitValue(Object* obj, void* userData)
+	{
+		FFAResignArmyAcc* acc = (FFAResignArmyAcc*)userData;
+		if (!obj || obj->isEffectivelyDead())
+			return;
+		const ThingTemplate* tmpl = obj->getTemplate();
+		if (!tmpl || tmpl->isKindOf(KINDOF_STRUCTURE))
+			return;
+		if (!(tmpl->isKindOf(KINDOF_INFANTRY) || tmpl->isKindOf(KINDOF_VEHICLE) || tmpl->isKindOf(KINDOF_AIRCRAFT)))
+			return;
+		Int cost = tmpl->calcCostToBuild(acc->player);
+		if (cost > 0)
+			acc->total += (Int64)cost;
+	}
+
+	Int64 ffaResignStrength(Player* p, Int64 incomeWeight)
+	{
+		FFAResignArmyAcc acc;
+		acc.player = p;
+		acc.total = 0;
+		p->iterateObjects(ffaResignAddUnitValue, &acc);
+		return acc.total + incomeWeight * (Int64)p->getMoney()->getCashPerMinute();
+	}
+}
+
+void AISkirmishPlayer::processFFAResign()
+{
+	const Int FFA_RESIGN_CHECK_INTERVAL_SECONDS = 5;
+	const Int FFA_RESIGN_MIN_GAME_SECONDS = 600;
+	const Int FFA_RESIGN_INCOME_WEIGHT = 3;
+	const Int FFA_RESIGN_MIN_LEADER_STRENGTH = 20000;
+	const Int FFA_RESIGN_RATIO_PERCENT = 15;
+	const Int FFA_RESIGN_REQUIRED_CHECKS = 12;
+
+	if (TheRecorder && !TheRecorder->isAIFeatureEnabled(RecorderClass::ZULU_AI_FEATURE_FFA_RESIGN))
+		return;
+
+	// A perf replay re-runs a recorded match as a live LAN game, where isAIFeatureEnabled() is always
+	// true. The recording may predate this feature, so it must never apply there.
+	if (PerfReplay::isActive())
+		return;
+
+	GameMode mode = TheGameLogic->getGameMode();
+	if (mode != GAME_SKIRMISH && mode != GAME_LAN && mode != GAME_INTERNET && mode != GAME_REPLAY)
+		return;
+
+	if (m_hasSurrendered)
+		return;
+	if (!m_player->isPlayerActive())
+		return;
+
+	UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame < m_nextFFAResignCheckFrame)
+		return;
+	m_nextFFAResignCheckFrame = frame + FFA_RESIGN_CHECK_INTERVAL_SECONDS * LOGICFRAMES_PER_SECOND;
+
+	if (frame < (UnsignedInt)(FFA_RESIGN_MIN_GAME_SECONDS * LOGICFRAMES_PER_SECOND))
+	{
+		m_ffaHopelessChecks = 0;
+		return;
+	}
+
+	// FFA test: 3+ contenders, none allied with another.
+	const PlayerTemplate *civTemplate = ThePlayerTemplateStore->findPlayerTemplate( NAMEKEY("FactionCivilian") );
+	Player *contenders[MAX_PLAYER_COUNT];
+	Int contenderCount = 0;
+	Int activeCount = 0;
+	Int playerCount = ThePlayerList->getPlayerCount();
+	Int i;
+	Int j;
+	for (i = 0; i < playerCount && contenderCount < MAX_PLAYER_COUNT; ++i)
+	{
+		Player *p = ThePlayerList->getNthPlayer(i);
+		if (p && p != ThePlayerList->getNeutralPlayer() && p->getPlayerTemplate()
+			&& p->getPlayerTemplate() != civTemplate && !p->isPlayerObserver())
+		{
+			contenders[contenderCount++] = p;
+			if (p->isPlayerActive())
+				++activeCount;
+		}
+	}
+	Bool isFFA = (contenderCount >= 3);
+	for (i = 0; isFFA && i < contenderCount; ++i)
+	{
+		for (j = 0; isFFA && j < contenderCount; ++j)
+		{
+			if (i == j) continue;
+			if (contenders[i]->getRelationship(contenders[j]->getDefaultTeam()) == ALLIES)
+				isFFA = false;
+		}
+	}
+	if (!isFFA || activeCount < 2)
+	{
+		m_ffaHopelessChecks = 0;
+		return;
+	}
+
+	Int64 myStrength = ffaResignStrength(m_player, FFA_RESIGN_INCOME_WEIGHT);
+	Int64 leader = 0;
+	for (i = 0; i < contenderCount; ++i)
+	{
+		Player *p = contenders[i];
+		if (p == m_player || !p->isPlayerActive())
+			continue;
+		Int64 s = ffaResignStrength(p, FFA_RESIGN_INCOME_WEIGHT);
+		if (s > leader)
+			leader = s;
+	}
+
+	Bool hopeless = leader >= (Int64)FFA_RESIGN_MIN_LEADER_STRENGTH
+		&& myStrength * 100 < leader * (Int64)FFA_RESIGN_RATIO_PERCENT;
+	if (hopeless)
+		++m_ffaHopelessChecks;
+	else
+		m_ffaHopelessChecks = 0;
+
+	if (m_ffaHopelessChecks < FFA_RESIGN_REQUIRED_CHECKS)
+		return;
+
+	m_hasSurrendered = true;
+
+	if (TheInGameUI && ThePlayerList->getLocalPlayer())
+	{
+		RGBColor rgb;
+		rgb.setFromInt(m_player->getPlayerColor());
+		UnicodeString announcement;
+		announcement.format(L"%ls has given up.", m_player->getPlayerDisplayName().str());
+		TheInGameUI->messageColor(false, &rgb, announcement);
+	}
+
+	DEBUG_LOG(("AISkirmishPlayer: player %d gives up FFA at frame %u (strength %d, leader %d)\n",
+		m_player->getPlayerIndex(), frame, (Int)myStrength, (Int)leader));
+
+	m_player->killPlayer();
+}
+
+//----------------------------------------------------------------------------------------------------------
 // Ally Communication helpers
 //
 // All TacticalAI announcements use TheInGameUI->messageColor() inside the
@@ -2439,13 +2593,14 @@ void AISkirmishPlayer::crc( Xfer *xfer )
 	* 1: Initial version
 	* 2: Added m_nextIdleSweepFrame
 	* 3: Added m_nextUpgradeSweepFrame
-	* 4: Added m_nextLaserLockSweepFrame */
+	* 4: Added m_nextLaserLockSweepFrame
+	* 5: Added m_nextFFAResignCheckFrame, m_ffaHopelessChecks */
 // ------------------------------------------------------------------------------------------------
 void AISkirmishPlayer::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 4;
+	XferVersion currentVersion = 5;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2489,6 +2644,12 @@ void AISkirmishPlayer::xfer( Xfer *xfer )
 	if (version >= 4)
 	{
 		xfer->xferUnsignedInt( &m_nextLaserLockSweepFrame );
+	}
+
+	if (version >= 5)
+	{
+		xfer->xferUnsignedInt( &m_nextFFAResignCheckFrame );
+		xfer->xferInt( &m_ffaHopelessChecks );
 	}
 
 }

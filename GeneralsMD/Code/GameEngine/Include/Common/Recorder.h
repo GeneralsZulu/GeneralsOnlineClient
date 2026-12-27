@@ -239,7 +239,8 @@ public:
 		ZULU_AI_FEATURE_CHINA_OVERLORD = 4, ///< TacticalAI China Overlord gattling/propaganda (AISkirmishPlayer::buyObjectUpgrades)
 		ZULU_AI_FEATURE_MD_LASER_LOCK = 5, ///< TacticalAI USA Missile Defender laser lock (AISkirmishPlayer::laserLockMissileDefenders)
 		ZULU_AI_FEATURE_REPATH_THROTTLE = 6, ///< TacticalAI attack-move repath rate limit (AIAttackMoveToState::update)
-		ZULU_AI_FEATURE_CURRENT     = 6
+		ZULU_AI_FEATURE_FFA_RESIGN = 7, ///< CPU players give up a hopeless FFA (AISkirmishPlayer::processFFAResign)
+		ZULU_AI_FEATURE_CURRENT     = 7
 	};
 	// True if the AI feature at the given version should run this frame.
 	// Always true during live games / recording. During playback / resume-catchup

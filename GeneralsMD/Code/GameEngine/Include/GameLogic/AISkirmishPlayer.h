@@ -110,6 +110,8 @@ protected:
 	// Once any human ally has "!surrender"-consented AND every human on this team
 	// is no longer active, kill this AI player. One-shot per game.
 	void processSurrenderDirective();
+	// In a hopeless FFA (no alliances, 3+ contenders) a CPU far behind the leader gives up via killPlayer().
+	void processFFAResign();
 	// Once-per-second phase milestone announcements (mid-game at 5min, late-game at 15min)
 	// plus the Syn/Dan broadcast easter egg fired at the late-game milestone.
 	void announceMilestones();
@@ -157,6 +159,10 @@ protected:
 	UnsignedInt m_nextSurrenderCheckFrame;
 	Bool        m_hasSurrendered;
 	Bool        m_surrenderConsentAnnounced;
+
+	// FFA resign.
+	UnsignedInt m_nextFFAResignCheckFrame;
+	Int         m_ffaHopelessChecks;
 
 	// Ally communication: phase milestones, attack-commit, and distress signals.
 	UnsignedInt m_nextMilestoneCheckFrame;
