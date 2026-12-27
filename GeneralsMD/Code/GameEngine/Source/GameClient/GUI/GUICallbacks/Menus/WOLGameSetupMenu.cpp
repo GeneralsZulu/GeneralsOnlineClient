@@ -2870,6 +2870,7 @@ static NameKeyType buttonDrawPlanClearID = NAMEKEY_INVALID;
 static NameKeyType buttonDrawPlanCloseID = NAMEKEY_INVALID;
 static GameWindow *buttonDrawPlan = NULL;
 static GameWindow *planPanel = NULL;
+static GameWindow *planBlocker = NULL;
 static GameWindow *planMapWin = NULL;
 static GameWindow *planClearButton = NULL;
 static GameWindow *planCloseButton = NULL;
@@ -3146,6 +3147,39 @@ static void wolPlanPanelDraw(GameWindow *window, WinInstanceData *instData)
 	drawSkinnyBorder(x - 1, y - 1, w + 2, h + 2);
 }
 
+// Transparent window behind the panel: eats mouse input meant for the setup screen. Never handles keys.
+static WindowMsgHandledType wolPlanBlockerInput(GameWindow *window, UnsignedInt msg,
+																								WindowMsgData mData1, WindowMsgData mData2)
+{
+	switch (msg)
+	{
+		case GWM_LEFT_DOWN:
+		case GWM_LEFT_UP:
+		case GWM_LEFT_DRAG:
+		case GWM_LEFT_DOUBLE_CLICK:
+		case GWM_RIGHT_DOWN:
+		case GWM_RIGHT_UP:
+		case GWM_RIGHT_DRAG:
+		case GWM_RIGHT_DOUBLE_CLICK:
+		case GWM_MIDDLE_DOWN:
+		case GWM_MIDDLE_UP:
+		case GWM_MIDDLE_DRAG:
+		case GWM_MIDDLE_DOUBLE_CLICK:
+		case GWM_WHEEL_UP:
+		case GWM_WHEEL_DOWN:
+			return MSG_HANDLED;
+	}
+	return MSG_IGNORED;
+}
+
+static void wolPlanBlockerDraw(GameWindow *window, WinInstanceData *instData)
+{
+	Int x, y, w, h;
+	window->winGetScreenPosition(&x, &y);
+	window->winGetSize(&w, &h);
+	TheDisplay->drawFillRect(x, y, w, h, GameMakeColor(0, 0, 0, 96));
+}
+
 static UnicodeString wolPlanTooltip()
 {
 	return TheGameText->FETCH_OR_SUBSTITUTE("TOOLTIP:DrawPlan", L"Draw on the map. Only your teammates see your lines.");
@@ -3174,6 +3208,8 @@ static void wolPlanSetOpen(Bool open)
 		GetLobbyMapPlan().EndLocalStroke();
 	s_planOpen = open;
 	planPanel->winHide(!open);
+	if (planBlocker)
+		planBlocker->winHide(!open);
 	// The cursor is still on the button, which would keep its tooltip up over the overlay.
 	if (buttonDrawPlan != NULL)
 		buttonDrawPlan->winSetTooltip(open ? UnicodeString::TheEmptyString : wolPlanTooltip());
@@ -3181,6 +3217,8 @@ static void wolPlanSetOpen(Bool open)
 		TheMouse->setCursorTooltip(UnicodeString::TheEmptyString);
 	if (open)
 	{
+		if (planBlocker)
+			planBlocker->winBringToTop();
 		planPanel->winBringToTop();
 		s_planHiResCheckMs = 0; // build the map render on the next update
 	}
@@ -3397,6 +3435,17 @@ static void wolPlanCreateWindows()
 	}
 	Int panelW = panelRight - panelX;
 	Int panelH = PLAN_Y(500) - panelY;
+	WinInstanceData blockerInst;
+	blockerInst.init();
+	planBlocker = TheWindowManager->winCreate(parentWOLGameSetup, WIN_STATUS_ENABLED | WIN_STATUS_NO_FOCUS,
+		0, 0, parentW, parentH, NULL, &blockerInst);
+	if (planBlocker != NULL)
+	{
+		planBlocker->winSetInputFunc(wolPlanBlockerInput);
+		planBlocker->winSetDrawFunc(wolPlanBlockerDraw);
+		planBlocker->winHide(TRUE);
+	}
+
 	WinInstanceData panelInst;
 	panelInst.init();
 	planPanel = TheWindowManager->winCreate(parentWOLGameSetup, WIN_STATUS_ENABLED,
@@ -3464,6 +3513,7 @@ static void wolPlanForgetWindows()
 {
 	buttonDrawPlan = NULL;
 	planPanel = NULL;
+	planBlocker = NULL;
 	planMapWin = NULL;
 	planClearButton = NULL;
 	planCloseButton = NULL;
@@ -3485,6 +3535,8 @@ static void wolPlanShutdown()
 	wolPlanResetState();
 	if (planPanel != NULL)
 		TheWindowManager->winDestroy(planPanel); // takes its children with it
+	if (planBlocker != NULL)
+		TheWindowManager->winDestroy(planBlocker);
 	if (buttonDrawPlan != NULL)
 		TheWindowManager->winDestroy(buttonDrawPlan);
 	if (windowMap != NULL && s_planSmallMapDraw != NULL && windowMap->winGetDrawFunc() == wolPlanSmallMapDraw)
@@ -5087,6 +5139,8 @@ WindowMsgHandledType WOLGameSetupMenuSystem( GameWindow *window, UnsignedInt msg
 				else if ( controlID == buttonDrawPlanClearID )
 				{
 					GetLobbyMapPlan().ClearLocal();
+					if (textEntryChat != NULL)
+						TheWindowManager->winSetFocus(textEntryChat);
 				}
 				else if ( controlID == buttonBackID )
 				{
