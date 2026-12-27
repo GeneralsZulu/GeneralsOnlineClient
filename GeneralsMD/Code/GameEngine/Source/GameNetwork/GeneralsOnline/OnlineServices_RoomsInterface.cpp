@@ -11,6 +11,7 @@
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "Common/ReleaseLog.h"
 #include "GameNetwork/GeneralsOnline/NetworkSelfTest.h"
+#include "GameNetwork/GeneralsOnline/LobbyMapPlan.h"
 
 // one clock for every websocket timestamp; utc_clock also loads the time zone database on MSVC
 static int64_t NowMs()
@@ -526,6 +527,15 @@ public:
 	NLOHMANN_DEFINE_TYPE_INTRUSIVE(WebSocketMessage_LobbyChatIncoming, msg_id, message, action, announcement, show_announcement_to_host, user_id)
 };
 
+class WebSocketMessage_LobbyPlanIncoming : public WebSocketMessageBase
+{
+public:
+	int64_t user_id = -1;
+	std::string data;
+
+	NLOHMANN_DEFINE_TYPE_INTRUSIVE(WebSocketMessage_LobbyPlanIncoming, msg_id, user_id, data)
+};
+
 class WebSocketMessage_MatchmakingMessage : public WebSocketMessageBase
 {
 public:
@@ -859,6 +869,17 @@ CURLcode WebSocket::RecvOne()
 
 									switch (msgID)
 									{
+									case EWebSocketMessageID::LOBBY_PLAN_FROM_SERVER:
+									{
+										// Draw Plan strokes from a teammate (Services only relays to the sender's team).
+										WebSocketMessage_LobbyPlanIncoming planData;
+										if (JSONGetAsObject(jsonObject, &planData))
+										{
+											GetLobbyMapPlan().OnRemoteMessage(planData.user_id, planData.data);
+										}
+									}
+									break;
+
 									case EWebSocketMessageID::MODERATION_NOTICE:
 									{
 										WebSocketMessage_ModerationNotice moderationNotice;

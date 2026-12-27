@@ -1813,22 +1813,10 @@ static void drawBridgeOverlay(PixBuf *big, const MapMetaData *mmd)
 	}
 }
 
-// =========================================================================
-// Public entry point.
-// =========================================================================
-void PostLobbyMapToDiscord(GameInfo *game)
+// Fill info[] from the game slots. Returns the number of non-observer humans.
+static int fillLobbySlotInfo(GameInfo *game, LobbySlotInfo *info)
 {
-	static const char *kWebhookUrl = ZULU_DISCORD_WEBHOOK_URL;
-	if (!kWebhookUrl || !*kWebhookUrl)
-	{
-		debugChat("disabled at build time (no webhook URL)");
-		return;
-	}
-
-	if (!game) { debugChat("no game info"); return; }
-
 	// Slot scan: count non-observer humans, build a fast-access roster.
-	LobbySlotInfo info[MAX_SLOTS];
 	int slotIdx;
 	int humanCount = 0;
 	for (slotIdx = 0; slotIdx < MAX_SLOTS; ++slotIdx)
@@ -1862,26 +1850,14 @@ void PostLobbyMapToDiscord(GameInfo *game)
 			++humanCount;
 	}
 
-	// Default gate: 2+ humans. -zulu_debug drops it to 1+ so a host can
-	// iterate the rendering with just themselves in the lobby.
-	int minHumans = lobbyDiscordVerbose() ? 1 : 2;
-	if (humanCount < minHumans)
-	{
-		debugChat("skipped: %d humans (need %d)", humanCount, minHumans);
-		return;
-	}
-	debugChat("starting post: %d humans, map=%s", humanCount, game->getMap().str());
+	return humanCount;
+}
 
-	// Resolve map metadata (extent + display name + waypoints).
-	const MapMetaData *mmd = nullptr;
-	if (TheMapCache)
-		mmd = TheMapCache->findMap(game->getMap());
-	if (!mmd)
-	{
-		debugChat("MapCache lookup failed for %s", game->getMap().str());
-		return;
-	}
-
+// The shared base image: the preview TGA upscaled to the map aspect plus every neutral overlay
+// (supplies, crates, tech, derricks, garrisons, impassable wash, bridges, scale legend). Player
+// markers are not on it. Returns false (logged) when the preview cannot be built.
+static bool buildLobbyMapBase(GameInfo *game, const MapMetaData *mmd, const LobbySlotInfo *info, PixBuf &big, int &scale)
+{
 	// Find and load the .tga preview file. The lobby caches a
 	// sanitized copy in <userdata>/mapPreviews/, but for our purposes
 	// loading the original next-to-the-.map TGA is simpler and equally
@@ -1898,7 +1874,7 @@ void PostLobbyMapToDiscord(GameInfo *game)
 		debugChat("preview tga not loadable: %s [%s]", tgaPath.str(), tgaErr);
 		printf("[discord] preview tga not loadable: %s [%s]\n",
 			tgaPath.str(), tgaErr);
-		return;
+		return false;
 	}
 	debugChat("loaded tga %dx%d from %s", src.w, src.h, tgaPath.str());
 
@@ -1949,11 +1925,10 @@ void PostLobbyMapToDiscord(GameInfo *game)
 		}
 	}
 
-	PixBuf big;
 	if (!scaleRGB_NN(&src, outW, outH, &big))
 	{
 		debugChat("upscale failed");
-		return;
+		return false;
 	}
 	debugChat("resampled to %dx%d (world %.0fx%.0f)", big.w, big.h,
 		mmd->m_extent.hi.x - mmd->m_extent.lo.x,
@@ -1965,7 +1940,7 @@ void PostLobbyMapToDiscord(GameInfo *game)
 	// previous integer-scale code path.
 	int srcLong = src.w > src.h ? src.w : src.h;
 	int dstLong = big.w > big.h ? big.w : big.h;
-	int scale = srcLong > 0 ? dstLong / srcLong : 8;
+	scale = srcLong > 0 ? dstLong / srcLong : 8;
 	if (scale < 4) scale = 4;
 	if (scale > 12) scale = 12;
 
@@ -2079,6 +2054,51 @@ void PostLobbyMapToDiscord(GameInfo *game)
 	// seconds labels + CC vision ring at each occupied start) drawn onto
 	// the base so both render variants pick it up for free.
 	drawScaleLegend(&big, mmd, info);
+	return true;
+}
+
+// =========================================================================
+// Public entry point.
+// =========================================================================
+void PostLobbyMapToDiscord(GameInfo *game)
+{
+	static const char *kWebhookUrl = ZULU_DISCORD_WEBHOOK_URL;
+	if (!kWebhookUrl || !*kWebhookUrl)
+	{
+		debugChat("disabled at build time (no webhook URL)");
+		return;
+	}
+
+	if (!game) { debugChat("no game info"); return; }
+
+	// Slot scan: count non-observer humans, build a fast-access roster.
+	LobbySlotInfo info[MAX_SLOTS];
+	int humanCount = fillLobbySlotInfo(game, info);
+
+	// Default gate: 2+ humans. -zulu_debug drops it to 1+ so a host can
+	// iterate the rendering with just themselves in the lobby.
+	int minHumans = lobbyDiscordVerbose() ? 1 : 2;
+	if (humanCount < minHumans)
+	{
+		debugChat("skipped: %d humans (need %d)", humanCount, minHumans);
+		return;
+	}
+	debugChat("starting post: %d humans, map=%s", humanCount, game->getMap().str());
+
+	// Resolve map metadata (extent + display name + waypoints).
+	const MapMetaData *mmd = nullptr;
+	if (TheMapCache)
+		mmd = TheMapCache->findMap(game->getMap());
+	if (!mmd)
+	{
+		debugChat("MapCache lookup failed for %s", game->getMap().str());
+		return;
+	}
+
+	PixBuf big;
+	int scale = 8;
+	if (!buildLobbyMapBase(game, mmd, info, big, scale))
+		return;
 
 	// At this point `big` is the "base" image: upscaled preview + neutral
 	// overlays. Both the original and the mirror render start from a
@@ -2194,4 +2214,25 @@ void PostLobbyMapToDiscord(GameInfo *game)
 	{
 		debugChat("mirror unavailable (need exactly 2 teams of equal, non-zero size)");
 	}
+}
+
+bool RenderLobbyMapImage(GameInfo *game, unsigned char **rgbOut, int *wOut, int *hOut)
+{
+	if (!game || !TheMapCache || !rgbOut || !wOut || !hOut)
+		return false;
+	const MapMetaData *mmd = TheMapCache->findMap(game->getMap());
+	if (!mmd)
+		return false;
+	LobbySlotInfo info[MAX_SLOTS];
+	fillLobbySlotInfo(game, info);
+	PixBuf big;
+	int scale = 8;
+	if (!buildLobbyMapBase(game, mmd, info, big, scale))
+		return false;
+	drawPlayerMarkersAndLabels(&big, info, mmd, scale, nullptr);
+	*rgbOut = big.rgb;
+	*wOut = big.w;
+	*hOut = big.h;
+	big.rgb = nullptr; // ownership moves to the caller
+	return true;
 }

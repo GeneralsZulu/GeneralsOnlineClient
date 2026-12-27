@@ -96,7 +96,9 @@ enum EWebSocketMessageID
 	MATCHMAKING_ACTION_SETUP_PROGRESS = 45,
 	MODERATION_NOTICE = 46,
 	MODERATION_COMMAND = 47,
-	MODERATION_COMMAND_RESULT = 48
+	MODERATION_COMMAND_RESULT = 48,
+	LOBBY_PLAN_FROM_CLIENT = 49, // Draw Plan strokes; Services relays them to the sender's teammates
+	LOBBY_PLAN_FROM_SERVER = 50
 };
 
 enum class EQoSRegions
@@ -166,6 +168,7 @@ public:
 	void SendData_RoomChatMessage(UnicodeString& msg, bool bIsAction);
 	void SendData_FriendMessage(UnicodeString& msg, int64_t target_user_id);
 	void SendData_LobbyChatMessage(UnicodeString& msg, bool bIsAction, bool bIsAnnouncement, bool bShowAnnouncementToHost);
+	void SendData_LobbyPlan(const std::string& data);
 	void SendData_JoinNetworkRoom(int roomID, uint64_t requestID = 0);
 	void SendData_LeaveNetworkRoom();
 	void SendData_MarkReady(bool bReady);

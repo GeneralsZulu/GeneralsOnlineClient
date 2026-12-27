@@ -36,3 +36,8 @@ class GameInfo;
 /// Takes a plain GameInfo, so the LAN lobby and the GeneralsOnline lobby
 /// both post through it; nothing in here is LAN-specific.
 void PostLobbyMapToDiscord(GameInfo *game);
+
+/// Render the same image the Discord post uses for `game` (preview, every overlay, player markers
+/// and labels) without posting it. On success *rgbOut is a malloc'd, tightly packed, top-down RGB
+/// buffer of *wOut x *hOut pixels that the caller frees with free(). No human-count gate.
+bool RenderLobbyMapImage(GameInfo *game, unsigned char **rgbOut, int *wOut, int *hOut);
